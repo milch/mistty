@@ -436,9 +436,12 @@ patch-ghostty:
     tmp=$(mktemp -d); trap 'rm -rf "$tmp"' EXIT
     root=$PWD
     cd vendor/ghostty
-    # Build the tree the series should produce in a scratch index, so a patch
-    # that no longer applies fails here without touching the checkout.
-    expected=$(export GIT_INDEX_FILE="$tmp/expected"; git read-tree HEAD
+    actual=$(export GIT_INDEX_FILE="$tmp/actual"; git read-tree HEAD; git add -u; git write-tree)
+    # Validate the entire series in a scratch index and find the applied prefix.
+    applied=$(export GIT_INDEX_FILE="$tmp/expected"; git read-tree HEAD
+      matched=-1
+      if [ "$actual" = "$(git rev-parse 'HEAD^{tree}')" ]; then matched=0; fi
+      count=0
       for p in "${patches[@]}"; do
         git apply --cached "$p" || {
           echo "error: $(basename "$p") does not apply to vendor/ghostty@$(git rev-parse --short HEAD) — rebase it" >&2
@@ -449,16 +452,17 @@ patch-ghostty:
           fi
           exit 1
         }
+        count=$((count + 1))
+        if [ "$actual" = "$(git write-tree)" ]; then matched=$count; fi
       done
-      git write-tree)
-    actual=$(export GIT_INDEX_FILE="$tmp/actual"; git read-tree HEAD; git add -u; git write-tree)
-    if [ "$actual" = "$expected" ]; then echo "ghostty patches already applied"; exit 0; fi
-    if [ "$actual" != "$(git rev-parse 'HEAD^{tree}')" ]; then
+      echo "$matched")
+    if [ "$applied" -eq "${#patches[@]}" ]; then echo "ghostty patches already applied"; exit 0; fi
+    if [ "$applied" -lt 0 ]; then
       echo "error: vendor/ghostty has local changes that aren't the patch series." >&2
       echo "Fold them into patches/ghostty/ or discard: git -C vendor/ghostty checkout -- ." >&2
       exit 1
     fi
-    for p in "${patches[@]}"; do echo "Applying $(basename "$p")"; git apply "$p"; done
+    for p in "${patches[@]:$applied}"; do echo "Applying $(basename "$p")"; git apply "$p"; done
 
 # Build libghostty from the vendored submodule (requires nix).
 build-libghostty: patch-ghostty

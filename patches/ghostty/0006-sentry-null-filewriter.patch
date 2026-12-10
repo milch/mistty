@@ -1,0 +1,43 @@
+Backport https://github.com/getsentry/sentry-native/pull/1036
+
+diff --git a/pkg/sentry/build.zig b/pkg/sentry/build.zig
+--- a/pkg/sentry/build.zig
++++ b/pkg/sentry/build.zig
+@@ -63,6 +63,29 @@
+             .flags = flags.items,
+         });
+ 
++        const envelope_patch = b.addWriteFiles().add("sentry-null-filewriter.patch",
++            \\--- sentry_envelope.c
++            \\+++ sentry_envelope.c
++            \\@@ -477,7 +477,10 @@
++            \\     const sentry_envelope_t *envelope, const sentry_path_t *path)
++            \\ {
++            \\     sentry_filewriter_t *fw = sentry__filewriter_new(path);
++            \\-
++            \\+    if (!fw) {
++            \\+        return 1;
++            \\+    }
++            \\+
++            \\     if (envelope->is_raw) {
++            \\         return envelope->contents.raw.payload_len
++            \\             != sentry__filewriter_write(fw, envelope->contents.raw.payload,
++            \\
++        );
++        const patch_envelope = b.addSystemCommand(&.{ "patch", "-f", "-F", "0", "-o" });
++        const patched_envelope = patch_envelope.addOutputFileArg("sentry_envelope.c");
++        patch_envelope.addFileArg(upstream.path("src/sentry_envelope.c"));
++        patch_envelope.addFileArg(envelope_patch);
++        lib.root_module.addCSourceFile(.{ .file = patched_envelope, .flags = flags.items });
++
+         // Linux-only
+         if (target.result.os.tag == .linux) {
+             lib.root_module.addCSourceFiles(.{
+@@ -223,7 +246,6 @@
+     "src/sentry_backend.c",
+     "src/sentry_core.c",
+     "src/sentry_database.c",
+-    "src/sentry_envelope.c",
+     "src/sentry_info.c",
+     "src/sentry_json.c",
+     "src/sentry_logger.c",
