@@ -365,6 +365,16 @@ final class CopyModeStateTests: XCTestCase {
     XCTAssertEqual(state.cursorCol, 17)  // end of "a longer line here"
   }
 
+  func test_dollarThenJ_keepsCursorInGridWhenNextRowCannotBeRead() {
+    var state = makeState(rows: 4, cols: 20, cursorRow: 1)
+    let reader: (Int) -> String? = { row in row == 2 ? nil : "short" }
+    _ = state.handleKey(key: "$", keyCode: 0, modifiers: [], lineReader: reader)
+    _ = state.handleKey(key: "j", keyCode: 0, modifiers: [], lineReader: reader)
+    XCTAssertEqual(state.cursorCol, 19)
+    _ = state.handleKey(key: "k", keyCode: 0, modifiers: [], lineReader: reader)
+    XCTAssertEqual(state.cursorCol, 4)
+  }
+
   func test_horizontalMotion_resetsDesiredCol() {
     var state = makeState(cursorRow: 5, cursorCol: 15)
     let reader: (Int) -> String? = { row in
@@ -461,6 +471,16 @@ final class CopyModeStateTests: XCTestCase {
     _ = state.handleKey(key: "5", keyCode: 0, modifiers: [], lineReader: emptyLineReader)
     let actions = state.handleKey(key: "d", keyCode: 0, modifiers: .control, lineReader: emptyLineReader)
     XCTAssertTrue(actions.contains(.scroll(deltaRows: 60)))
+  }
+
+  func test_oversizedCountKeepsPagingWithinGhosttyScrollRange() {
+    var state = makeState()
+    for digit in "9999999999999999999" {
+      _ = state.handleKey(key: digit, keyCode: 0, modifiers: [], lineReader: emptyLineReader)
+    }
+    let actions = state.handleKey(
+      key: "f", keyCode: 0, modifiers: .control, lineReader: emptyLineReader)
+    XCTAssertEqual(actions, [.scroll(deltaRows: 32_767), .cursorMoved])
   }
 
   // MARK: - Phase 2: j/k scrolling at viewport edges

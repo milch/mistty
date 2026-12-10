@@ -121,6 +121,25 @@ final class WordMotionTests: XCTestCase {
 
   // MARK: - Edge cases
 
+  func test_forwardMotionsFromBeforeStartReturnNil() {
+    XCTAssertNil(WordMotion.nextWordStart(in: "hello", from: -1, bigWord: false))
+    XCTAssertNil(WordMotion.nextWordEnd(in: "hello", from: -1, bigWord: true))
+    XCTAssertNil(WordMotion.nextWordEnd(in: "hello", from: -2, bigWord: false))
+  }
+
+  func test_backwardMotionsFromPastEndFindLastWord() {
+    let line = "alpha beta gamma"
+    for bigWord in [false, true] {
+      XCTAssertEqual(WordMotion.prevWordStart(in: line, from: 161, bigWord: bigWord), 11)
+      XCTAssertEqual(WordMotion.prevWordEnd(in: line, from: 161, bigWord: bigWord), 15)
+    }
+  }
+
+  func test_backwardMotionsFromPastEndOfEmptyLineReturnNil() {
+    XCTAssertNil(WordMotion.prevWordStart(in: "", from: 1, bigWord: false))
+    XCTAssertNil(WordMotion.prevWordEnd(in: "", from: 1, bigWord: false))
+  }
+
   func test_w_multipleSpaces() {
     let result = WordMotion.nextWordStart(in: "foo   bar", from: 0, bigWord: false)
     XCTAssertEqual(result, 6)

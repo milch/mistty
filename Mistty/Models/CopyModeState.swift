@@ -68,7 +68,9 @@ struct CopyModeState {
   // MARK: - Private movement helpers
 
   /// Move vertically by delta rows. Returns scroll overflow (0 = no scroll needed).
-  private mutating func moveVertical(delta: Int) -> Int {
+  private mutating func moveVertical(delta: Int, desiredColumn: Int) -> Int {
+    desiredCol = desiredColumn
+    cursorCol = clampCol(desiredColumn)
     let targetRow = cursorRow + delta
     if targetRow < 0 {
       cursorRow = 0
@@ -155,7 +157,7 @@ struct CopyModeState {
     // Digit accumulation
     if let digit = key.wholeNumberValue {
       if digit != 0 || pendingCount != nil {
-        pendingCount = (pendingCount ?? 0) * 10 + digit
+        pendingCount = Int(Int16(clamping: (pendingCount ?? 0) * 10 + digit))
         return []
       }
       // digit == 0 with no pending count -> line start (fall through)
@@ -231,17 +233,13 @@ struct CopyModeState {
     if modifiers.contains(.control) {
       switch key {
       case "d":
-        let delta = count * (rows / 2)
-        return [.scroll(deltaRows: delta), .cursorMoved]
+        return pageScrollActions(delta: count * (rows / 2))
       case "u":
-        let delta = count * (rows / 2)
-        return [.scroll(deltaRows: -delta), .cursorMoved]
+        return pageScrollActions(delta: -count * (rows / 2))
       case "f":
-        let delta = count * rows
-        return [.scroll(deltaRows: delta), .cursorMoved]
+        return pageScrollActions(delta: count * rows)
       case "b":
-        let delta = count * rows
-        return [.scroll(deltaRows: -delta), .cursorMoved]
+        return pageScrollActions(delta: -count * rows)
       default:
         break
       }
@@ -251,18 +249,14 @@ struct CopyModeState {
     // Navigation
     case "h": return repeatMotion(count) { $0.moveLeft() }
     case "j":
-      cursorCol = savedDesiredCol ?? cursorCol
-      desiredCol = savedDesiredCol ?? cursorCol
-      let scrollDelta = moveVertical(delta: count)
+      let scrollDelta = moveVertical(delta: count, desiredColumn: savedDesiredCol ?? cursorCol)
       var result = motionActions()
       if scrollDelta != 0 {
         result.insert(.scroll(deltaRows: scrollDelta), at: 0)
       }
       return result
     case "k":
-      cursorCol = savedDesiredCol ?? cursorCol
-      desiredCol = savedDesiredCol ?? cursorCol
-      let scrollDelta = moveVertical(delta: -count)
+      let scrollDelta = moveVertical(delta: -count, desiredColumn: savedDesiredCol ?? cursorCol)
       var result = motionActions()
       if scrollDelta != 0 {
         result.insert(.scroll(deltaRows: scrollDelta), at: 0)
@@ -519,6 +513,10 @@ struct CopyModeState {
   }
 
   // MARK: - Movement helpers (private, used by handleKey)
+
+  private func pageScrollActions(delta: Int) -> [CopyModeAction] {
+    [.scroll(deltaRows: Int(Int16(clamping: delta))), .cursorMoved]
+  }
 
   private mutating func repeatMotion(_ count: Int, _ motion: (inout CopyModeState) -> Void)
     -> [CopyModeAction]

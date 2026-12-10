@@ -35,7 +35,7 @@ enum WordMotion {
   /// w/W: move to start of next word. Returns nil if at end of line.
   static func nextWordStart(in line: String, from col: Int, bigWord: Bool) -> Int? {
     let chars = Array(line)
-    guard col < chars.count else { return nil }
+    guard col >= 0, col < chars.count else { return nil }
 
     var i = col
     let startClass = classify(chars[i], bigWord: bigWord)
@@ -58,7 +58,7 @@ enum WordMotion {
     let chars = Array(line)
     guard col > 0 else { return nil }
 
-    var i = col - 1
+    var i = min(col, chars.count) - 1
 
     // Step 1: skip whitespace
     while i >= 0 && chars[i].isWhitespace {
@@ -78,7 +78,7 @@ enum WordMotion {
   /// e/E: move to end of current/next word. Returns nil if at end of line.
   static func nextWordEnd(in line: String, from col: Int, bigWord: Bool) -> Int? {
     let chars = Array(line)
-    guard col < chars.count else { return nil }
+    guard col >= 0, col < chars.count else { return nil }
 
     var i = col + 1  // Move at least one position
     guard i < chars.count else { return nil }
@@ -103,7 +103,7 @@ enum WordMotion {
     let chars = Array(line)
     guard col > 0 else { return nil }
 
-    var i = col - 1
+    var i = min(col, chars.count) - 1
 
     // Step 1: if we're mid-word (prev char same class as current), skip to word start then step back
     if col < chars.count && !chars[i].isWhitespace
