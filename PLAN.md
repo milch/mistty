@@ -18,6 +18,27 @@ Furthermore, it is fully keyboard driven (any function MUST be accessible via ke
 
 ## TODO
 
+### Agent status & notifications
+
+- Add a configurable shortcut to jump to the next pane that needs attention, across windows and sessions. Keep track of which split emitted an OSC 9/777 notification so I can jump back to it even after dismissing the macOS banner.
+- Show pending notifications in the session manager (cmd+j). Enter focuses the originating pane. Clear unread state per pane so visiting one split doesn't clear its siblings.
+- Let agents report `working`, `needs input`, `done` or `idle` via `mistty-cli`. Start with Claude Code and Codex hooks. A generic notification should still flag the pane without guessing the agent's state.
+- Show agent status in the sidebar and let me filter cmd+j to agents waiting for input. Clear stale status when the agent exits.
+- Expose the same state to scripts via `mistty-cli pane get` / `list`. Follow up with a way to wait for state changes and read the last N lines of scrollback.
+
+### Copy mode in Codex & Claude Code
+
+- Scroll through earlier messages directly in copy mode. Today movement stops at the top of the visible screen when the app keeps its own history and libghostty has no older rows.
+- Keep normal terminal scrollback working. When the app owns the history, investigate forwarding scroll events to the focused pane and reading the rows after the app redraws. Keep copy-mode keystrokes out of the prompt.
+- Verify in both apps with a conversation several screens long. Use `k` / `Ctrl-U` to reach an older reply, select and yank text from it, then scroll back down with `j` / `Ctrl-D`. Check that an unsent draft survives and that scrolling stops cleanly at either end.
+
+### Git worktrees & sessions
+
+- Show the current branch and dirty state for Git sessions in the sidebar and cmd+j. Use the session directory for this, even if a pane has cd'd elsewhere.
+- List existing worktrees in cmd+j. Focus the session for that checkout if it's already open, otherwise create one rooted there.
+- From a repo in cmd+j, create a worktree on a new or existing branch and open it as a session. Optionally run a configured setup command and start an agent with an initial prompt. If setup fails, leave the output visible and skip the agent launch.
+- Keep closing a session separate from removing its worktree. Offer an explicit cleanup action that uses Git's normal checks for uncommitted changes and leaves the branch intact.
+
 ### State restoration v2+ followups
 
 v1 is shipped (see `## Implemented` below). Outstanding work:
@@ -29,6 +50,8 @@ v1 is shipped (see `## Implemented` below). Outstanding work:
 - Window frame / position persistence — unlocked once multi-window is fixed and we switch to per-window encoding.
 - Popup, copy/window/search mode, zoomed-pane persistence — all ephemeral today; snapshot schema can absorb them without migration if a real need shows up.
 - **Opt-out mechanism for builtin auto-restore** — `ssh` is in `RestoreConfig.builtinAutoRestore` so SSH sessions relaunch without requiring an allowlist entry. Users with unreachable hosts or one-shot SSH panes have no way to suppress the reconnect attempt short of also suppressing the session's existence. Consider a `strategy = false` or similar sentinel, or a per-executable `auto_restore = false` flag in the rule.
+- Resume the exact Claude Code / Codex conversation when an integration reports a session ID. Test with two agents in the same directory. Fall back to the existing restore rules when there's no ID.
+- Investigate keeping local processes alive across Mistty quits and updates. Prototype detaching and reattaching one libghostty pane to a background process, including resize and screen redraw. Verify the same job is still running after relaunch.
 
 ### Preference Pane
 
@@ -45,6 +68,8 @@ v1 is shipped (see `## Implemented` below). Outstanding work:
   - (v2+) Excalidraw rendering support?
   - live updates
 - Same with an embedded webview, e.g. open localhost:3000 in a pane that is a web view for rendering, open docs or html files, ...
+- Diff review from the keyboard — open a diff for the current worktree, switch between uncommitted changes and the branch diff against its base, and jump between files and hunks.
+  - Select lines, collect review comments with file paths and line numbers, then preview and paste them as one prompt into the originating agent pane. Leave submission to the user.
 
 ### Misc & Bugs
 
