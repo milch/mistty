@@ -216,7 +216,7 @@ struct SidebarTabRow: View {
     HStack {
       Text(String(ProcessIcon.glyph(forProcessTitle: tab.activePane?.processTitle)))
         .font(.custom(ProcessIcon.fontName, size: 12))
-        .foregroundStyle(isActiveTab ? Color.accentColor : (tab.hasBell ? Color.orange : .secondary))
+        .foregroundStyle(tab.hasUnread ? Color.orange : (isActiveTab ? Color.accentColor : .secondary))
         .frame(width: 14, alignment: .center)
       if isEditing {
         TextField(
@@ -357,13 +357,13 @@ struct SidebarTabRow: View {
 
   private var rowBackgroundColor: Color {
     if isActiveTab { return Color.accentColor.opacity(0.18) }
-    if tab.hasBell { return Color.orange.opacity(0.18) }
+    if tab.hasUnread { return Color.orange.opacity(0.18) }
     return Color.clear
   }
 
   private var leadingStripeColor: Color? {
     if isActiveTab { return Color.accentColor }
-    if tab.hasBell { return Color.orange }
+    if tab.hasUnread { return Color.orange }
     return nil
   }
 }

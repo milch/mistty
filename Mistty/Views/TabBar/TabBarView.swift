@@ -103,8 +103,8 @@ struct TabBarItem: View {
   }
 
   private var tabBackground: Color {
+    if tab.hasUnread { return Color.orange.opacity(0.22) }
     if isActive { return Color.primary.opacity(0.08) }
-    if tab.hasBell { return Color.orange.opacity(0.22) }
     return Color.clear
   }
 }

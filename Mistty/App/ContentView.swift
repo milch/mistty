@@ -41,6 +41,24 @@ struct ContentView: View {
       .onDisappear {
         commandRouter.unregister(windowID: state.id)
       }
+      .onReceive(NotificationCenter.default.publisher(for: AttentionFocus.terminalFocusChanged)) { notification in
+        guard let surface = notification.object as? TerminalSurfaceView,
+          let window = surface.window,
+          window === windowsStore.trackedNSWindow(byId: state.id)?.window,
+          window.isKeyWindow
+        else { return }
+        windowsStore.scheduleAttentionReview()
+      }
+      .onReceive(NotificationCenter.default.publisher(for: NSWindow.didBecomeKeyNotification)) { _ in
+        windowsStore.scheduleAttentionReview()
+      }
+      .onReceive(NotificationCenter.default.publisher(for: NSWindow.didResignKeyNotification)) { _ in
+        windowsStore.scheduleAttentionReview()
+      }
+      .onChange(of: state.activeSession?.activeTab?.activePane?.id, initial: true) { _, _ in
+        guard windowsStore.isActiveTerminalWindow(state: state) else { return }
+        windowsStore.scheduleAttentionReview()
+      }
   }
 
   /// Single sink for window-scoped commands routed by `WindowCommandRouter`.
@@ -146,6 +164,7 @@ struct ContentView: View {
         }
       }
       .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in
+        windowsStore.scheduleAttentionReview()
         // Cmd+Tab back into Mistty doesn't change activeWindow.id (the same
         // window was already key), so the activeWindow onChange doesn't
         // fire. Listen for app activation directly and clear the focused
@@ -170,6 +189,7 @@ struct ContentView: View {
         reconcileHintShiftHeld()
       }
       .onReceive(NotificationCenter.default.publisher(for: NSApplication.didResignActiveNotification)) { _ in
+        windowsStore.scheduleAttentionReview()
         // We can't observe key state while in the background; assume the
         // user will have released shift by the time they come back, and
         // reconcile for sure on the next didBecomeActive.
@@ -218,7 +238,7 @@ struct ContentView: View {
           // over our "Window Mode" equivalent (both bound to Cmd-X), so
           // window mode appears to ignore the shortcut until something
           // else forces focus back to the terminal.
-          returnFocusToActivePane()
+          windowsStore.restoreFocusAfterAttentionPicker(in: state)
         }
       }
       .onChange(of: state.sidebarVisible) { _, _ in
@@ -708,11 +728,11 @@ struct ContentView: View {
     // dock badge surfaces. Crucially: when the app is backgrounded
     // (cmd-tabbed away), every bell counts toward the badge regardless
     // of which tab is "active" — the user can't see any of it.
-    let isLookingAtPane =
-      NSApp.isActive
-      && windowsStore.activeWindow?.id == resolved.window.id
-      && resolved.window.activeSession?.id == resolved.session.id
-      && resolved.session.activeTab?.id == resolved.tab.id
+    let isLookingAtPane = isUserViewingTab(
+      appActive: NSApp.isActive,
+      windowActive: windowsStore.activeWindow?.id == resolved.window.id,
+      sessionActive: resolved.window.activeSession?.id == resolved.session.id,
+      tabActive: resolved.session.activeTab?.id == resolved.tab.id)
     if !isLookingAtPane {
       resolved.tab.hasBell = true
     }

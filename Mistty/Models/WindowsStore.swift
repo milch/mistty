@@ -28,6 +28,12 @@ final class WindowsStore {
   var attentionSequence: UInt64 = 0
   @ObservationIgnored
   var attentionCursor: (paneID: Int, order: UInt64)?
+  @ObservationIgnored
+  var attentionFocusAttempt: (paneID: Int, token: UUID)?
+  @ObservationIgnored
+  var attentionReviewScheduled = false
+  @ObservationIgnored
+  var attentionPickerRestoringPaneID: Int?
 
   var pendingRestoreStates: [WindowState] = []
   /// Set during `restore(...)` and consumed once windows have mounted —

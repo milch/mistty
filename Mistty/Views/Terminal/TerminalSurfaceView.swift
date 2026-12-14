@@ -298,11 +298,13 @@ final class TerminalSurfaceView: NSView {
 
   override func becomeFirstResponder() -> Bool {
     if let surface { ghostty_surface_set_focus(surface, true) }
+    NotificationCenter.default.post(name: AttentionFocus.terminalFocusChanged, object: self)
     return true
   }
 
   override func resignFirstResponder() -> Bool {
     if let surface { ghostty_surface_set_focus(surface, false) }
+    NotificationCenter.default.post(name: AttentionFocus.terminalFocusChanged, object: self)
     return true
   }
 
@@ -388,6 +390,7 @@ final class TerminalSurfaceView: NSView {
 
   override func viewDidMoveToWindow() {
     super.viewDidMoveToWindow()
+    NotificationCenter.default.post(name: AttentionFocus.terminalFocusChanged, object: self)
     guard window != nil else { return }
     setFrameSize(frame.size)
     if isActive {
@@ -715,6 +718,7 @@ final class TerminalSurfaceView: NSView {
 
   override func mouseDown(with event: NSEvent) {
     onSelect?()
+    NotificationCenter.default.post(name: AttentionFocus.terminalFocusChanged, object: self)
     guard let surface else { return }
     let point = convert(event.locationInWindow, from: nil)
     ghostty_surface_mouse_pos(
