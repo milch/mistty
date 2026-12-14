@@ -2,7 +2,7 @@ import Foundation
 
 public enum CodexHookArguments {
   private static let events = [
-    "SessionStart", "UserPromptSubmit", "PreToolUse", "PermissionRequest", "PostToolUse",
+    "SessionStart", "UserPromptSubmit", "PreToolUse", "PostToolUse",
     "Interrupt", "Stop", "SessionEnd",
   ]
   private static let handler = #"[{hooks=[{type="command",command='"$MISTTY_AGENT_CLI" agent hook codex >/dev/null 2>&1 || :',timeout=3}]}]"#

@@ -11,6 +11,14 @@ final class CodexHookTests: XCTestCase {
     XCTAssertTrue(CodexHookArguments.make(argv: ["exec", "task"]).isEmpty)
   }
 
+  func testInjectedEventsExcludeUnverifiedPermissionWaiting() {
+    let assignments = CodexHookArguments.make(argv: []).filter { $0.hasPrefix("hooks.") }
+    let names = assignments.map { $0.prefix { $0 != "=" } }
+    XCTAssertEqual(names, [
+      "hooks.SessionStart", "hooks.UserPromptSubmit", "hooks.PreToolUse", "hooks.PostToolUse",
+      "hooks.Interrupt", "hooks.Stop", "hooks.SessionEnd",
+    ])
+  }
 
   func testExplicitEventOverridesExcludeOnlyThatEvent() {
     let stop = #"""
