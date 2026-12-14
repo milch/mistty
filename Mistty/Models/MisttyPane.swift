@@ -143,7 +143,7 @@ final class MisttyPane: Identifiable {
   /// (e.g. after a tab switch).
   func focusKeyboardInput() {
     DispatchQueue.main.async { [surfaceView] in
-      surfaceView.requestKeyboardFocus()
+      surfaceView.window?.makeFirstResponder(surfaceView)
     }
   }
 }

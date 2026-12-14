@@ -74,6 +74,7 @@ struct ContentView: View {
     case .splitVertical(let plain):
       splitPane(direction: .vertical, inheritSsh: !plain)
     case .sessionManager:
+      windowsStore.attentionFocusAttempt = nil
       showingSessionManager = true
     case .closePane:
       handleClosePane()
@@ -84,6 +85,7 @@ struct ContentView: View {
       guard let targetID,
         let session = state.sessions.first(where: { $0.id == targetID })
       else { return }
+      windowsStore.attentionFocusAttempt = nil
       reparentTargetSessionID = targetID
       directoryPickerVM = DirectoryPickerViewModel(excluding: [session.directory])
     case .windowMode:

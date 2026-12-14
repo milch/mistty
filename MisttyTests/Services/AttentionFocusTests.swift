@@ -42,23 +42,59 @@ final class AttentionFocusTests: XCTestCase {
   }
 
   @MainActor
-  func testPendingKeyboardFocusAppliesWhenSurfaceBecomesActiveAfterMount() {
+  func testLiveAttentionAttemptFocusesLateSurface() {
     TerminalSurfaceView.skipSurfaceCreation = true
     defer { TerminalSurfaceView.skipSurfaceCreation = false }
-    let pane = MisttyPane(id: 1)
+    let (store, window, pane) = makeFocusFixture()
+    defer { window.close() }
+    let token = UUID()
+    store.attentionFocusAttempt = (pane.id, token)
     let surface = pane.surfaceView
+
+    store.finishAttentionFocus(token: token, pane: pane, window: window)
+    XCTAssertEqual(store.attentionFocusAttempt?.token, token)
+    XCTAssertFalse(window.firstResponder === surface)
+
+    window.contentView?.addSubview(surface)
+    store.finishAttentionFocus(token: token, pane: pane, window: window)
+    XCTAssertTrue(window.firstResponder === surface)
+    XCTAssertNil(store.attentionFocusAttempt)
+  }
+
+  @MainActor
+  func testExpiredAttentionAttemptDoesNotStealTextFocusOnLateMount() {
+    TerminalSurfaceView.skipSurfaceCreation = true
+    defer { TerminalSurfaceView.skipSurfaceCreation = false }
+    let (store, window, pane) = makeFocusFixture()
+    defer { window.close() }
+    let token = UUID()
+    store.attentionFocusAttempt = (pane.id, token)
+    store.finishAttentionFocus(token: token, pane: pane, window: window, retriesRemaining: 0)
+    XCTAssertNil(store.attentionFocusAttempt)
+
+    let picker = NSTextView(frame: window.contentView?.bounds ?? .zero)
+    window.contentView?.addSubview(picker)
+    window.makeFirstResponder(picker)
+    XCTAssertTrue(window.firstResponder === picker)
+
+    let surface = pane.surfaceView
+    surface.isActive = true
+    window.contentView?.addSubview(surface)
+    store.finishAttentionFocus(token: token, pane: pane, window: window)
+    XCTAssertTrue(window.firstResponder === picker)
+  }
+
+  @MainActor
+  private func makeFocusFixture() -> (WindowsStore, NSWindow, MisttyPane) {
     _ = NSApplication.shared
     let window = NSWindow(
       contentRect: NSRect(x: 0, y: 0, width: 160, height: 120),
       styleMask: [.titled], backing: .buffered, defer: true)
     window.isReleasedWhenClosed = false
-    defer { window.close() }
-
-    surface.requestKeyboardFocus()
-    window.contentView?.addSubview(surface)
-    XCTAssertFalse(window.firstResponder === surface)
-
-    surface.isActive = true
-    XCTAssertTrue(window.firstResponder === surface)
+    let store = WindowsStore()
+    let state = store.createWindow()
+    store.registerNSWindow(window, for: state)
+    let session = state.createSession(name: "terminal", directory: URL(fileURLWithPath: "/tmp"))
+    return (store, window, session.activeTab!.activePane!)
   }
 }

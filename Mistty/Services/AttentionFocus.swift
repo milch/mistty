@@ -3,6 +3,17 @@ import AppKit
 enum AttentionFocus {
   static let terminalFocusChanged = Notification.Name("MisttyTerminalFocusChanged")
 
+  @MainActor
+  static func hasTextResponder(in window: NSWindow) -> Bool {
+    if let editor = window.firstResponder as? NSTextView, editor.isFieldEditor {
+      return (editor.delegate as? NSView)?.window === window
+    }
+    if let textView = window.firstResponder as? NSText {
+      return textView.window === window
+    }
+    return window.firstResponder is NSTextField
+  }
+
   static func reviewable(selected: Int?, responder: Int?, target: Int?) -> Int? {
     guard let selected, selected == responder, target == nil || target == selected else {
       return nil
@@ -91,26 +102,45 @@ extension WindowsStore {
     window.makeKeyAndOrderFront(nil)
 
     DispatchQueue.main.async { [weak self, weak window, weak pane = resolved.pane] in
-      guard let self, self.attentionFocusAttempt?.token == token else { return }
-      guard let window, let pane, let current = self.pane(byId: paneID),
-        current.pane === pane,
-        self.trackedNSWindow(byId: current.window.id)?.window === window,
-        current.window.activeSession === current.session,
-        current.session.activeTab === current.tab,
-        current.tab.activePane === pane
-      else {
-        self.attentionFocusAttempt = nil
+      self?.finishAttentionFocus(token: token, pane: pane, window: window)
+    }
+  }
+
+  func finishAttentionFocus(
+    token: UUID, pane: MisttyPane?, window: NSWindow?, retriesRemaining: Int = 6
+  ) {
+    guard let attempt = attentionFocusAttempt, attempt.token == token else { return }
+    guard let window, let pane, let current = self.pane(byId: attempt.paneID),
+      current.pane === pane,
+      trackedNSWindow(byId: current.window.id)?.window === window,
+      current.window.activeSession === current.session,
+      current.session.activeTab === current.tab,
+      current.tab.activePane === pane,
+      current.session.activePopup?.isVisible != true
+    else {
+      attentionFocusAttempt = nil
+      return
+    }
+
+    window.contentView?.layoutSubtreeIfNeeded()
+    guard let surface = pane.surfaceViewIfLoaded, surface.window === window,
+      !AttentionFocus.hasTextResponder(in: window)
+    else {
+      guard retriesRemaining > 0 else {
+        attentionFocusAttempt = nil
         return
       }
-
-      window.contentView?.layoutSubtreeIfNeeded()
-      current.tab.focusPane(pane)
-      DispatchQueue.main.async { [weak self, weak pane] in
-        guard let self, self.attentionFocusAttempt?.token == token else { return }
-        let didFocus = self.viewedPaneID == paneID && self.pane(byId: paneID)?.pane === pane
-        self.attentionFocusAttempt = nil
-        if didFocus { self.reviewFocusedPane() }
+      DispatchQueue.main.asyncAfter(deadline: .now() + .milliseconds(16)) {
+        [weak self, weak pane, weak window] in
+        self?.finishAttentionFocus(
+          token: token, pane: pane, window: window, retriesRemaining: retriesRemaining - 1)
       }
+      return
     }
+
+    window.makeFirstResponder(surface)
+    let didFocus = viewedPaneID == pane.id
+    attentionFocusAttempt = nil
+    if didFocus { reviewFocusedPane() }
   }
 }
