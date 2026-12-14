@@ -1,4 +1,6 @@
+import AppKit
 import MisttyShared
+import SwiftUI
 import XCTest
 
 @testable import Mistty
@@ -12,6 +14,22 @@ final class AttentionUITests: XCTestCase {
     XCTAssertTrue(AttentionToolbar.visible(enabled: true, tracked: 0, pending: 1))
     XCTAssertTrue(AttentionToolbar.visible(enabled: true, tracked: 1, pending: 0))
     XCTAssertEqual(ShortcutAction.defaults[.nextAttention], [Chord("cmd+shift+j")!])
+  }
+
+  func testReviewAcceptsFunctionKeyMenuShortcuts() throws {
+    let functionKeys = [
+      NSF1FunctionKey, NSF2FunctionKey, NSF3FunctionKey, NSF4FunctionKey,
+      NSF5FunctionKey, NSF6FunctionKey, NSF7FunctionKey, NSF8FunctionKey,
+      NSF9FunctionKey, NSF10FunctionKey, NSF11FunctionKey, NSF12FunctionKey,
+    ]
+    for (index, functionKey) in functionKeys.enumerated() {
+      let config = try MisttyConfig.parse("[shortcuts]\nnext_attention = \"cmd+shift+f\(index + 1)\"")
+      let chord = try XCTUnwrap(config.shortcuts.primary(for: .nextAttention))
+      let scalar = try XCTUnwrap(UnicodeScalar(Int(functionKey)))
+      let (key, modifiers) = chord.swiftUI()
+      XCTAssertEqual(key, KeyEquivalent(Character(scalar)))
+      XCTAssertEqual(modifiers, [.command, .shift])
+    }
   }
 
   func testDisabledToolbarAndRemappedReviewRoundTrip() throws {

@@ -88,10 +88,9 @@ extension Chord {
       case .pageUp: eq = .pageUp
       case .pageDown: eq = .pageDown
       case .f1, .f2, .f3, .f4, .f5, .f6, .f7, .f8, .f9, .f10, .f11, .f12:
-        // SwiftUI's KeyEquivalent has no function-key constants; fall back to
-        // the character representation. Function keys can still be matched at
-        // the AppKit monitor layer via keyCode.
-        eq = KeyEquivalent(Character(s.rawValue))
+        let number = Int(s.rawValue.dropFirst())!
+        let scalar = UnicodeScalar(Int(NSF1FunctionKey) + number - 1)!
+        eq = KeyEquivalent(Character(scalar))
       }
     }
     return (eq, mods)
