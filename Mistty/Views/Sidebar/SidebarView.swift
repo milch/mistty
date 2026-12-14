@@ -175,7 +175,7 @@ private struct AgentStatusIndicator: View {
 
   private func badge(_ symbol: String, light: Color, dark: Color) -> some View {
     Image(systemName: symbol)
-      .font(.system(size: 11, weight: .heavy))
+      .font(.system(size: 9, weight: .heavy))
       .foregroundStyle(colorScheme == .dark ? Color.black : .white)
       .frame(width: 17, height: 17)
       .background(colorScheme == .dark ? dark : light, in: Circle())
