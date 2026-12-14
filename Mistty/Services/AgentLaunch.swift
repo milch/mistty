@@ -6,6 +6,7 @@ struct AgentLaunch: Sendable {
   let identity: PaneIdentity
   let generation: UUID
   let pid: pid_t
+  private(set) var sessionID: String?
   private let startTime: (seconds: UInt64, microseconds: UInt64)?
 
   init(identity: PaneIdentity, generation: UUID, pid: pid_t) {
@@ -17,6 +18,15 @@ struct AgentLaunch: Sendable {
 
   func accepts(_ identity: PaneIdentity, generation: UUID) -> Bool {
     self.identity == identity && self.generation == generation
+  }
+
+  mutating func bindSession(_ id: String) -> Bool {
+    guard !id.isEmpty else { return false }
+    if let sessionID {
+      return sessionID == id
+    }
+    sessionID = id
+    return true
   }
 
   var isAlive: Bool {

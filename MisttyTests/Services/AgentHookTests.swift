@@ -1,0 +1,132 @@
+import XCTest
+
+@testable import Mistty
+
+@testable import MisttyShared
+
+final class AgentHookTests: XCTestCase {
+  func testClaudeEvents() throws {
+    func event(_ name: String) throws -> HookAction? {
+      try AgentHook.action(agent: "claude", input: Data("{\"hook_event_name\":\"\(name)\"}".utf8))
+    }
+    XCTAssertEqual(try event("SessionStart"), .status(.idle))
+    XCTAssertEqual(try event("PermissionRequest"), .status(.needsInput))
+    XCTAssertEqual(try event("Stop"), .status(.done))
+    XCTAssertEqual(try event("SessionEnd"), .end)
+    XCTAssertNil(try event("SubagentStop"))
+  }
+
+  func testClaudeReportsLifecycleWithoutReadingConversationContent() throws {
+    let transitions: [(String, HookAction)] = [
+      ("UserPromptSubmit", .status(.working)),
+      ("PreToolUse", .status(.working)),
+      ("PostToolUse", .status(.working)),
+      ("PostToolUseFailure", .status(.working)),
+      ("Interrupt", .status(.idle)),
+      ("Stop", .status(.done)),
+      ("StopFailure", .status(.idle)),
+    ]
+
+    for (name, action) in transitions {
+      let data = try JSONSerialization.data(withJSONObject: [
+        "hook_event_name": name, "session_id": "root", "prompt": ["unused"],
+        "last_assistant_message": "Do you want to continue?", "tool_input": ["unused": true],
+      ])
+      let event = try AgentHook.event(agent: "claude", input: data)
+      XCTAssertEqual(event?.action, action, name)
+      XCTAssertEqual(event?.sessionID, "root", name)
+    }
+
+    let interrupt = Data(#"{"hook_event_name":"PostToolUseFailure","is_interrupt":true}"#.utf8)
+    XCTAssertEqual(try AgentHook.action(agent: "claude", input: interrupt), .status(.idle))
+  }
+
+  func testClaudeIgnoresNestedUnknownAndUnverifiedEvents() throws {
+    let events = [
+      #"{"hook_event_name":"SubagentStart","agent_id":"nested"}"#,
+      #"{"hook_event_name":"Stop","agent_id":"nested","session_id":"root"}"#,
+      #"{"hook_event_name":"PermissionRequest","tool_name":"AskUserQuestion"}"#,
+      #"{"hook_event_name":"Notification","notification_type":"permission_prompt"}"#,
+      #"{"hook_event_name":"PermissionDenied"}"#,
+      #"{"hook_event_name":"Unknown"}"#,
+    ]
+    for event in events {
+      XCTAssertNil(try AgentHook.action(agent: "claude", input: Data(event.utf8)), event)
+    }
+
+    let rootWithAgentType = Data(#"{"hook_event_name":"Stop","agent_type":"reviewer"}"#.utf8)
+    XCTAssertEqual(try AgentHook.action(agent: "claude", input: rootWithAgentType), .status(.done))
+    XCTAssertThrowsError(try AgentHook.action(agent: "claude", input: Data("not JSON".utf8)))
+  }
+
+  @MainActor
+  func testMatchingHookSessionsAreIndependentAcrossPanes() async throws {
+    let store = WindowsStore()
+    let window = store.createWindow()
+    let session = window.createSession(name: "test", directory: URL(fileURLWithPath: "/tmp"))
+    let tab = try XCTUnwrap(session.activeTab)
+    let firstPane = try XCTUnwrap(tab.activePane)
+    tab.splitActivePane(direction: .horizontal)
+    let secondPane = try XCTUnwrap(tab.activePane)
+    let service = MisttyIPCService(windowsStore: store)
+
+    let first = try XCTUnwrap(firstPane.registerAgent(pid: getpid(), agent: "claude", store: store))
+    let second = try XCTUnwrap(secondPane.registerAgent(pid: getpid(), agent: "claude", store: store))
+
+    for (launch, sessionID) in [(first, "first"), (second, "second")] {
+      let request = await request(
+        "reportAgent", launch: launch, service: service,
+        extra: ["sessionID": sessionID, "status": "idle"])
+      XCTAssertNil(request)
+    }
+    XCTAssertEqual(firstPane.agentLaunch?.launch.sessionID, "first")
+    XCTAssertEqual(secondPane.agentLaunch?.launch.sessionID, "second")
+
+    for sessionID in ["second", "", 1] as [Any] {
+      let report = await request(
+        "reportAgent", launch: first, service: service,
+        extra: ["sessionID": sessionID, "status": "done"])
+      XCTAssertEqual(report, .invalidArgument)
+      let end = await request("endAgent", launch: first, service: service, extra: ["sessionID": sessionID])
+      XCTAssertEqual(end, .invalidArgument)
+    }
+    XCTAssertEqual(firstPane.attention.status, .idle)
+    XCTAssertEqual(secondPane.attention.status, .idle)
+
+    let report = await request(
+      "reportAgent", launch: second, service: service,
+      extra: ["sessionID": "second", "status": "needs-input"])
+    XCTAssertNil(report)
+    let end = await request("endAgent", launch: first, service: service, extra: ["sessionID": "first"])
+    XCTAssertNil(end)
+    XCTAssertNil(firstPane.agentLaunch)
+    XCTAssertNil(firstPane.attention.status)
+    XCTAssertEqual(secondPane.attention.status, .needsInput)
+
+    let replacement = try XCTUnwrap(firstPane.registerAgent(pid: getpid(), agent: "claude", store: store))
+    let resumed = await request(
+      "reportAgent", launch: replacement, service: service,
+      extra: ["sessionID": "first", "status": "idle"])
+    XCTAssertNil(resumed)
+    let stale = await request("endAgent", launch: first, service: service, extra: ["sessionID": "first"])
+    XCTAssertEqual(stale, .invalidArgument)
+    XCTAssertEqual(firstPane.agentLaunch?.launch.generation, replacement.generation)
+  }
+
+  @MainActor
+  private func request(
+    _ method: String, launch: AgentLaunch, service: MisttyIPCService, extra: [String: Any]
+  ) async -> MisttyIPC.ErrorCode? {
+    let params: [String: Any] = [
+      "paneId": launch.identity.id, "instance": launch.identity.instance.uuidString,
+      "generation": launch.generation.uuidString,
+    ]
+    let code: Int? = await withCheckedContinuation { continuation in
+      IPCListener.dispatch(service: service, method: method, params: params.merging(extra) { _, value in value }) {
+        _, error in
+        continuation.resume(returning: error.map { ($0 as NSError).code })
+      }
+    }
+    return code.flatMap(MisttyIPC.ErrorCode.init(rawValue:))
+  }
+}

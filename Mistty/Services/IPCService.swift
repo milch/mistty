@@ -474,7 +474,7 @@ final class MisttyIPCService: Sendable {
   }
 
   func reportAgent(
-    identity: PaneIdentity, generation: UUID, status: AgentStatus,
+    identity: PaneIdentity, generation: UUID, status: AgentStatus, sessionID: String? = nil,
     reply: @escaping (Data?, Error?) -> Void
   ) {
     onMain(reply) {
@@ -487,18 +487,31 @@ final class MisttyIPCService: Sendable {
         pane.endAgent(identity, generation: generation, store: store)
         throw MisttyIPC.error(.invalidArgument, "Agent launch has exited")
       }
+      try self.bindAgentSession(sessionID, to: pane)
       store.record(.agent(current.agent, status), paneID: pane.id, viewed: store.viewedPaneID == pane.id)
       return nil
     }
   }
 
-  func endAgent(identity: PaneIdentity, generation: UUID, reply: @escaping (Data?, Error?) -> Void) {
+  func endAgent(
+    identity: PaneIdentity, generation: UUID, sessionID: String? = nil,
+    reply: @escaping (Data?, Error?) -> Void
+  ) {
     onMain(reply) {
       let pane = try self.agentPane(identity)
-      guard pane.endAgent(identity, generation: generation, store: self.windowsStore) else {
+      guard pane.agentLaunch?.launch.accepts(identity, generation: generation) == true else {
         throw MisttyIPC.error(.invalidArgument, "Agent launch is stale")
       }
+      try self.bindAgentSession(sessionID, to: pane)
+      pane.endAgent(identity, generation: generation, store: self.windowsStore)
       return nil
+    }
+  }
+
+  @MainActor
+  private func bindAgentSession(_ sessionID: String?, to pane: MisttyPane) throws {
+    if let sessionID, !pane.bindAgentSession(sessionID) {
+      throw MisttyIPC.error(.invalidArgument, "Agent session is stale")
     }
   }
 

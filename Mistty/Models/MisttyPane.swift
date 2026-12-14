@@ -168,6 +168,10 @@ final class MisttyPane: Identifiable {
     timer.activate()
   }
 
+  func bindAgentSession(_ sessionID: String) -> Bool {
+    agentLaunch?.launch.bindSession(sessionID) == true
+  }
+
   @discardableResult
   func endAgent(_ identity: PaneIdentity, generation: UUID, store: WindowsStore) -> Bool {
     guard agentLaunch?.launch.accepts(identity, generation: generation) == true else { return false }

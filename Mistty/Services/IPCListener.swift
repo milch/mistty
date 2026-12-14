@@ -352,14 +352,20 @@ final class IPCListener {
         reply(nil, MisttyIPC.error(.invalidArgument, "Expected agent launch generation"))
         return
       }
+      let sessionID = str("sessionID")
+      if params["sessionID"] != nil, sessionID?.isEmpty != false {
+        reply(nil, MisttyIPC.error(.invalidArgument, "Expected a nonempty agent session identifier"))
+        return
+      }
       if method == "reportAgent" {
         guard let status = str("status").flatMap(AgentStatus.init(rawValue:)) else {
           reply(nil, MisttyIPC.error(.invalidArgument, "Invalid agent status"))
           return
         }
-        service.reportAgent(identity: identity, generation: generation, status: status, reply: reply)
+        service.reportAgent(
+          identity: identity, generation: generation, status: status, sessionID: sessionID, reply: reply)
       } else {
-        service.endAgent(identity: identity, generation: generation, reply: reply)
+        service.endAgent(identity: identity, generation: generation, sessionID: sessionID, reply: reply)
       }
 
     // Windows

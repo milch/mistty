@@ -126,7 +126,7 @@ esac
 generation=$("$cli" agent register "$agent" "$$" </dev/null 2>/dev/null) ||
     passthrough "$@"
 [[ -n "$generation" ]] || passthrough "$@"
-export MISTTY_AGENT_GENERATION=$generation MISTTY_BIN_DIR=$bin_dir
+export MISTTY_AGENT_GENERATION=$generation MISTTY_BIN_DIR=$bin_dir MISTTY_AGENT_CLI=$cli
 launch_args=()
 while [[ $# -gt 0 && "$1" != -- ]]; do
     launch_args+=("$1")
