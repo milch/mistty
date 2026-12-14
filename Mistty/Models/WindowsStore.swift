@@ -1,5 +1,6 @@
 import AppKit
 import Foundation
+import Observation
 import SwiftUI
 import MisttyShared
 
@@ -22,6 +23,11 @@ final class WindowsStore {
   var nextTabID = 1
   var nextPaneID = 1
   var nextPopupID = 1
+
+  @ObservationIgnored
+  var attentionSequence: UInt64 = 0
+  @ObservationIgnored
+  var attentionCursor: (paneID: Int, order: UInt64)?
 
   var pendingRestoreStates: [WindowState] = []
   /// Set during `restore(...)` and consumed once windows have mounted —
@@ -47,6 +53,7 @@ final class WindowsStore {
   private static let pendingRestoreDrainDelay: TimeInterval = 0.25
 
   init() {
+    observeDockBadge()
     // Mirror `NSApp.keyWindow` into `activeWindow` so IPC sentinels
     // (`active`, `sendKeys paneId=0`, `getText paneId=0`,
     // `focusPaneByDirection sessionId=0`) and the bell handler always see
@@ -133,6 +140,10 @@ final class WindowsStore {
       windows.removeAll { $0.id == state.id }
       if activeWindow?.id == state.id { activeWindow = windows.last }
       return
+    }
+
+    if let cursor = attentionCursor, pane(byId: cursor.paneID)?.window === state {
+      attentionCursor = nil
     }
 
     // Snapshot into recently-closed before removal so Reopen Closed Window
@@ -362,17 +373,21 @@ final class WindowsStore {
 
   // MARK: - Dock badge
 
-  /// Set the Dock icon badge to the number of background tabs with an active
-  /// bell. Called on bell ring, on desktop notification, and on tab-switch
-  /// (which clears `hasBell` for the newly-active tab). No-ops when `NSApp`
-  /// isn't yet available (tests).
+  private var unreadTabCount: Int {
+    windows.flatMap(\.sessions).flatMap(\.tabs).filter(\.hasUnread).count
+  }
+
   func updateDockBadge() {
-    let count = windows
-      .flatMap(\.sessions)
-      .flatMap(\.tabs)
-      .filter(\.hasBell)
-      .count
+    let count = unreadTabCount
     NSApp?.dockTile.badgeLabel = count > 0 ? String(count) : nil
+  }
+
+  private func observeDockBadge() {
+    withObservationTracking {
+      updateDockBadge()
+    } onChange: { [weak self] in
+      Task { @MainActor in self?.observeDockBadge() }
+    }
   }
 
   // MARK: - Restore helpers

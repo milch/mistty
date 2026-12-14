@@ -19,6 +19,7 @@ final class MisttyTab: Identifiable {
   private(set) var panes: [MisttyPane] = []
   var activePane: MisttyPane?
   var hasBell = false
+  var hasUnread: Bool { hasBell || panes.contains { $0.attention.unread } }
 
   enum WindowModeState {
     case inactive, normal, joinPick
