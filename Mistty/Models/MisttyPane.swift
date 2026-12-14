@@ -36,6 +36,7 @@ final class MisttyPane: Identifiable {
   var waitAfterCommand: Bool = false
 
   var processTitle: String?
+  var attention = PaneAttention()
 
   /// Per-pane copy-mode state. Lives on the pane so each pane can keep its
   /// own scroll position / cursor / selection across focus switches: while
