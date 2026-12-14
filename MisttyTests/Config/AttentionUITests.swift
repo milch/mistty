@@ -32,6 +32,22 @@ final class AttentionUITests: XCTestCase {
     }
   }
 
+  @MainActor
+  func testReviewRequiresKeyTerminalWindow() {
+    let store = WindowsStore()
+    let window = store.createWindow()
+    store.activeWindow = window
+    let router = WindowCommandRouter(windowsStore: store)
+    var received: [WindowCommand] = []
+    router.register(windowID: window.id) { received.append($0) }
+
+    router.dispatch(.nextAttention)
+    NotificationCenter.default.post(name: .misttyNextAttention, object: nil)
+    router.dispatch(.nextTab)
+
+    XCTAssertEqual(received, [.nextTab])
+  }
+
   func testDisabledToolbarAndRemappedReviewRoundTrip() throws {
     let config = try MisttyConfig.parse("""
       [ui]

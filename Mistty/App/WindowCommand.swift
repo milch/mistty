@@ -68,7 +68,8 @@ final class WindowCommandRouter {
   }
 
   func dispatch(_ command: WindowCommand) {
-    guard let target = targetWindow() else { return }
+    let target = command == .nextAttention ? windowsStore.focusedWindow() : targetWindow()
+    guard let target else { return }
     handlers[target.id]?(command)
   }
 
