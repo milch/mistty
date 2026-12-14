@@ -25,6 +25,33 @@ final class AttentionOrderTests: XCTestCase {
     XCTAssertEqual(store.attentionCounts.completed, 1)
   }
 
+  func testGlobalCountsIncludeReviewedAgentsAndExcludeLegacyBell() {
+    let store = WindowsStore()
+    let directory = URL(fileURLWithPath: "/tmp")
+    let first = store.createWindow().createSession(name: "First", directory: directory).activeTab!
+    let done = first.activePane!
+    first.splitActivePane(direction: .horizontal)
+    let running = first.activePane!
+    let second = store.createWindow().createSession(name: "Second", directory: directory).activeTab!
+    let waiting = second.activePane!
+
+    first.hasBell = true
+    XCTAssertTrue(first.hasUnread)
+    XCTAssertTrue(store.attentionRows.isEmpty)
+    XCTAssertEqual(store.attentionCounts, AttentionCounts())
+
+    store.record(.agent("codex", .done), paneID: done.id, viewed: false)
+    store.record(.agent("claude", .working), paneID: running.id, viewed: false)
+    store.record(.agent("codex", .needsInput), paneID: waiting.id, viewed: false)
+    store.record(.review, paneID: done.id, viewed: true)
+
+    XCTAssertEqual(store.attentionCounts, AttentionCounts(waiting: 1, running: 1, completed: 1, tracked: 3))
+    XCTAssertEqual(store.attentionRows.map(\.id), [waiting.id])
+    XCTAssertTrue(first.hasUnread)
+    first.hasBell = false
+    XCTAssertFalse(first.hasUnread)
+  }
+
   func testMoveCloseRestore() {
     let store = WindowsStore()
     let directory = URL(fileURLWithPath: "/tmp")

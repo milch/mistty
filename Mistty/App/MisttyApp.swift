@@ -119,6 +119,7 @@ struct MisttyApp: App {
         menuButton(.splitVertical, "Split Pane Vertically")
         menuButton(.splitVerticalPlain, "Split Pane Vertically (Plain)")
         menuButton(.sessionManager, "Session Manager")
+        menuButton(.nextAttention, "Review Next Attention Item")
 
         Divider()
 
@@ -302,6 +303,7 @@ extension Notification.Name {
   static let misttySplitVertical = Notification.Name("misttySplitVertical")
   static let misttySplitVerticalPlain = Notification.Name("misttySplitVerticalPlain")
   static let misttySessionManager = Notification.Name("misttySessionManager")
+  static let misttyNextAttention = Notification.Name("misttyNextAttention")
   static let misttyClosePane = Notification.Name("misttyClosePane")
   static let misttyCloseTab = Notification.Name("misttyCloseTab")
   static let misttyCloseWindow = Notification.Name("misttyCloseWindow")

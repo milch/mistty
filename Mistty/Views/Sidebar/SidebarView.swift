@@ -1,4 +1,5 @@
 import AppKit
+import MisttyShared
 import SwiftUI
 import UniformTypeIdentifiers
 
@@ -45,7 +46,27 @@ struct SidebarView: View {
   var tabBarVisible: Bool = false
 
   var body: some View {
+    let attention = windowsStore.attentionRows
     List {
+      if !attention.isEmpty {
+        Section {
+          ForEach(attention) { row in
+            attentionButton(row)
+          }
+        } header: {
+          HStack {
+            Text("ATTENTION")
+            Spacer()
+            Text(attention.count.formatted())
+              .monospacedDigit()
+          }
+          .accessibilityLabel("Attention, \(attention.count) items")
+        }
+      }
+      Text("SESSIONS")
+        .font(.caption.weight(.semibold))
+        .foregroundStyle(.secondary)
+        .accessibilityAddTraits(.isHeader)
       ForEach(state.sessions) { session in
         SessionRowView(session: session, state: state, tabBarVisible: tabBarVisible)
       }
@@ -59,6 +80,70 @@ struct SidebarView: View {
     .overlay(alignment: .trailing) {
       SidebarDragHandle(width: $width)
     }
+  }
+
+  private func attentionButton(_ row: AttentionRow) -> some View {
+    let indicator: AgentStatusIndicator
+    switch row.reason {
+    case .waiting: indicator = AgentStatusIndicator(.needsInput)
+    case .completed: indicator = AgentStatusIndicator(.done)
+    case .notification: indicator = AgentStatusIndicator(
+      glyph: "•", color: .secondary, label: "Notification")
+    }
+    let isRemote = row.windowID != state.id
+    let context = "\(row.title), \(indicator.label), session \(row.session), window \(row.windowID)"
+    let label = row.unread ? context + ", unread" : context
+    return Button {
+      windowsStore.focusAttention(paneID: row.id)
+    } label: {
+      HStack(spacing: 6) {
+        indicator
+        Text(row.title)
+          .lineLimit(1)
+        Spacer(minLength: 0)
+        if isRemote {
+          Text("↗")
+            .foregroundStyle(.secondary)
+        }
+        if row.unread {
+          Text("•")
+            .foregroundStyle(Color.orange)
+        }
+      }
+      .contentShape(Rectangle())
+    }
+    .buttonStyle(.plain)
+    .help([label, row.summary].compactMap { $0 }.joined(separator: "\n"))
+    .accessibilityLabel(label)
+  }
+}
+
+private struct AgentStatusIndicator: View {
+  let glyph: String
+  let color: Color
+  let label: String
+
+  init(glyph: String, color: Color, label: String) {
+    self.glyph = glyph
+    self.color = color
+    self.label = label
+  }
+
+  init(_ status: AgentStatus) {
+    switch status {
+    case .needsInput: self.init(glyph: "◉", color: .orange, label: "Waiting for input")
+    case .working: self.init(glyph: "●", color: .blue, label: "Running")
+    case .done: self.init(glyph: "✓", color: .green, label: "Completed")
+    case .idle: self.init(glyph: "○", color: .secondary, label: "Idle")
+    }
+  }
+
+  var body: some View {
+    Text(glyph)
+      .foregroundStyle(color)
+      .frame(width: 14)
+      .help(label)
+      .accessibilityLabel(label)
   }
 }
 
@@ -212,6 +297,11 @@ struct SidebarTabRow: View {
     dropTracker.hoveredTabID == tab.id ? dropTracker.position : nil
   }
 
+  private var agentStatus: AgentStatus? {
+    let statuses = Set(tab.panes.compactMap { $0.attention.status })
+    return [AgentStatus.needsInput, .working, .done, .idle].first { statuses.contains($0) }
+  }
+
   var body: some View {
     HStack {
       Text(String(ProcessIcon.glyph(forProcessTitle: tab.activePane?.processTitle)))
@@ -242,6 +332,9 @@ struct SidebarTabRow: View {
           .font(.system(size: 12, weight: isActiveTab ? .semibold : .regular))
           .foregroundStyle(isActiveTab ? .primary : .secondary)
           .onTapGesture(count: 2) { beginEditing() }
+      }
+      if let agentStatus {
+        AgentStatusIndicator(agentStatus)
       }
       if tab.zoomedPane != nil {
         Image(systemName: "arrow.down.right.and.arrow.up.left")

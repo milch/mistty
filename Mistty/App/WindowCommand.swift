@@ -17,6 +17,7 @@ enum WindowCommand: Equatable, Sendable {
   case splitHorizontal(plain: Bool)
   case splitVertical(plain: Bool)
   case sessionManager
+  case nextAttention
   case closePane
   case closeTab
   case reparentSession(sessionID: Int?)
@@ -104,6 +105,7 @@ final class WindowCommandRouter {
     bridge(.misttySplitVertical) { _ in .splitVertical(plain: false) }
     bridge(.misttySplitVerticalPlain) { _ in .splitVertical(plain: true) }
     bridge(.misttySessionManager) { _ in .sessionManager }
+    bridge(.misttyNextAttention) { _ in .nextAttention }
     bridge(.misttyClosePane) { _ in .closePane }
     bridge(.misttyCloseTab) { _ in .closeTab }
     bridge(.misttyReparentSession) { note in

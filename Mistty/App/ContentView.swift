@@ -83,6 +83,11 @@ struct ContentView: View {
     case .sessionManager:
       windowsStore.attentionFocusAttempt = nil
       showingSessionManager = true
+    case .nextAttention:
+      let focused = state.activeSession?.activeTab?.activePane?.id
+      if let next = windowsStore.nextAttentionID(focused: focused) {
+        windowsStore.focusAttention(paneID: next)
+      }
     case .closePane:
       handleClosePane()
     case .closeTab:
@@ -228,7 +233,17 @@ struct ContentView: View {
   }
 
   private var contentWithOverlays: some View {
-    mainContent
+    VStack(spacing: 0) {
+      mainContent
+      let enabled = configStore.config.ui.showAttentionToolbar
+      let counts = enabled ? windowsStore.attentionCounts : AttentionCounts()
+      let pending = enabled && counts.tracked == 0 ? windowsStore.attentionRows.count : 0
+      if AttentionToolbar.visible(enabled: enabled, tracked: counts.tracked, pending: pending) {
+        AttentionToolbar(counts: counts, shortcuts: configStore.config.shortcuts) { command in
+          commandRouter.dispatch(command)
+        }
+      }
+    }
       .overlay { sessionManagerOverlay }
       .overlay { directoryPickerOverlay }
       .overlay { popupOverlay }

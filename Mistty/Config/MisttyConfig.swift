@@ -133,6 +133,7 @@ enum TitleBarStyle: String, Sendable, Equatable, CaseIterable {
 struct UIConfig: Sendable, Equatable {
   var tabBarMode: TabBarMode = .whenMultipleTabs
   var titleBarStyle: TitleBarStyle = .hiddenWithLights
+  var showAttentionToolbar = true
   /// Horizontal padding inside the ghostty terminal surface. `[left]` applies
   /// symmetrically; `[left, right]` splits. Maps to ghostty `window-padding-x`.
   var contentPaddingX: [Int]? = nil
@@ -374,6 +375,9 @@ struct MisttyConfig: Sendable, Equatable {
       if let style = uiTable["title_bar_style"]?.string,
          let parsed = TitleBarStyle(rawValue: style) {
         config.ui.titleBarStyle = parsed
+      }
+      if let showAttentionToolbar = uiTable["show_attention_toolbar"]?.bool {
+        config.ui.showAttentionToolbar = showAttentionToolbar
       }
       config.ui.contentPaddingX = parsePadding(uiTable["content_padding_x"])
       config.ui.contentPaddingY = parsePadding(uiTable["content_padding_y"])
@@ -636,6 +640,9 @@ struct MisttyConfig: Sendable, Equatable {
       }
       if ui.titleBarStyle != UIConfig().titleBarStyle {
         lines.append("title_bar_style = \"\(ui.titleBarStyle.rawValue)\"")
+      }
+      if ui.showAttentionToolbar != UIConfig().showAttentionToolbar {
+        lines.append("show_attention_toolbar = \(ui.showAttentionToolbar)")
       }
       if let xs = ui.contentPaddingX {
         lines.append("content_padding_x = \(formatPadding(xs))")

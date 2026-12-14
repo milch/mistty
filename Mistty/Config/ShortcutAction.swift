@@ -12,6 +12,7 @@ enum ShortcutAction: String, CaseIterable, Hashable {
   case yankHintsOpen        = "yank_hints_open"
   case yankHintsCursor      = "yank_hints_cursor"
   case sessionManager       = "session_manager"
+  case nextAttention        = "next_attention"
   case toggleSidebar        = "toggle_sidebar"
   case toggleTabBar         = "toggle_tab_bar"
   case reloadConfig         = "reload_config"
@@ -44,6 +45,7 @@ extension ShortcutAction {
     .yankHintsOpen:        [Chord("cmd+shift+o")!],
     .yankHintsCursor:      [Chord("cmd+ctrl+y")!],
     .sessionManager:       [Chord("cmd+j")!],
+    .nextAttention:        [Chord("cmd+shift+j")!],
     .toggleSidebar:        [Chord("cmd+s")!],
     .toggleTabBar:         [Chord("cmd+shift+b")!],
     .reloadConfig:         [],
@@ -101,6 +103,7 @@ extension ShortcutAction {
     case .yankHintsOpen:        return .misttyYankHintsOpen
     case .yankHintsCursor:      return .misttyYankHintsCursor
     case .sessionManager:       return .misttySessionManager
+    case .nextAttention:        return .misttyNextAttention
     case .toggleSidebar:        return .misttyToggleSidebar
     case .toggleTabBar:         return .misttyToggleTabBar
     case .reloadConfig:         return .misttyReloadConfig
