@@ -1,0 +1,77 @@
+import XCTest
+
+@testable import MisttyShared
+
+final class CodexHookTests: XCTestCase {
+  func testStableHookArguments() {
+    let args = CodexHookArguments.make(argv: [])
+    XCTAssertEqual(args, CodexHookArguments.make(argv: ["resume", "--last"]))
+    XCTAssertTrue(args.contains { $0.hasPrefix("hooks.SessionStart=") })
+    XCTAssertFalse(args.joined().contains("bypass-hook-trust"))
+    XCTAssertTrue(CodexHookArguments.make(argv: ["exec", "task"]).isEmpty)
+  }
+
+
+  func testExplicitEventOverridesExcludeOnlyThatEvent() {
+    let stop = #"""
+      hooks.Stop=[{hooks=[{type="command",command="existing = value"}]}]
+      """#
+    for args in [
+      ["-c", stop], ["--config", stop], ["-c=" + stop], ["--config=" + stop], ["-c" + stop],
+      ["resume", "--last", "--config=" + stop],
+      ["-c", "model=x", "--config", stop, "resume", "--last"],
+    ] {
+      let overrides = CodexHookArguments.make(argv: args)
+      XCTAssertFalse(overrides.contains { $0.hasPrefix("hooks.Stop=") }, "\(args)")
+      XCTAssertTrue(overrides.contains { $0.hasPrefix("hooks.SessionStart=") }, "\(args)")
+    }
+    XCTAssertTrue(CodexHookArguments.make(argv: ["-c", "hooks={}"]).isEmpty)
+    XCTAssertEqual(CodexHookArguments.make(argv: ["--", "-c", stop]), CodexHookArguments.make(argv: []))
+  }
+
+  func testHeadlessRemoteAndTrustBypassInvocationsHaveNoHookArguments() {
+    for args in [
+      ["--config=model=x", "exec", "task"], ["--model", "test", "review"],
+      ["agents"], ["--cloud"], ["resume", "--remote=unix://"],
+      ["--dangerously-bypass-hook-trust"], ["resume", "--help"], ["--version"],
+    ] {
+      XCTAssertTrue(CodexHookArguments.make(argv: args).isEmpty, "\(args)")
+    }
+  }
+
+  func testCodexLifecycle() throws {
+    let transitions: [(String, HookAction)] = [
+      ("SessionStart", .status(.idle)),
+      ("UserPromptSubmit", .status(.working)),
+      ("PreToolUse", .status(.working)),
+      ("PermissionRequest", .status(.needsInput)),
+      ("PostToolUse", .status(.working)),
+      ("Interrupt", .status(.idle)),
+      ("Stop", .status(.done)),
+      ("SessionEnd", .end),
+    ]
+
+    for (name, action) in transitions {
+      let data = try JSONSerialization.data(withJSONObject: [
+        "hook_event_name": name, "session_id": "root",
+        "prompt": ["unused"], "tool_input": ["unused": true],
+      ])
+      let event = try AgentHook.event(agent: "codex", input: data)
+      XCTAssertEqual(event?.action, action, name)
+      XCTAssertEqual(event?.sessionID, "root", name)
+    }
+  }
+
+  func testCodexIgnoresNestedAndUnsupportedEvents() throws {
+    for payload in [
+      #"{"hook_event_name":"SubagentStart","agent_id":"nested","session_id":"root"}"#,
+      #"{"hook_event_name":"SubagentStop","agent_id":"nested","session_id":"root"}"#,
+      #"{"hook_event_name":"PreToolUse","agent_id":"nested","session_id":"child"}"#,
+      #"{"hook_event_name":"PostToolUseFailure","session_id":"root"}"#,
+      #"{"hook_event_name":"StopFailure","session_id":"root"}"#,
+      #"{"hook_event_name":"Unknown","session_id":"root"}"#,
+    ] {
+      XCTAssertNil(try AgentHook.action(agent: "codex", input: Data(payload.utf8)), payload)
+    }
+  }
+}

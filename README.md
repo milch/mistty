@@ -17,7 +17,7 @@ The same, GPU-accelerated rendering engine you are used to from Ghostty. Mistty 
 - **State restoration** — relaunch and your sessions, tabs, panes, and working directories come back; allow-listed programs (nvim, ssh, …) relaunch too. Configure restoration strategies like passing environment variables, or repeating the previous arguments.
 - **CLI control** (`mistty-cli`) — script sessions, tabs, and panes; send keys, run commands, and read pane text over a local socket.
 - **Configurable** — a single TOML file at `~/.config/mistty/config.toml`, plus full passthrough to any [Ghostty option](https://ghostty.org/docs/config/reference).
-- **Desktop notifications** — programs can raise a macOS notification (OSC 9 / 777) from inside a pane; the originating tab and the Dock icon are flagged when it's not focused. `claude`, `codex`, or other agent harnesses will be highlighted in the sidebar when they are waiting for your response.
+- **Attention** — jump to panes across windows when an agent needs input or finishes a turn, or when a program sends an OSC 9 or 777 notification.
 
 ## Install
 
@@ -46,6 +46,7 @@ Launch Mistty and you get one window with a single session, tab, and pane. From 
 | Shortcut                | Action                                                             |
 | ----------------------- | ------------------------------------------------------------------ |
 | `Cmd+J`                 | Session manager — jump to a session, recent directory, or SSH host |
+| `Cmd+Shift+J`           | Focus the next pane in Attention                                  |
 | `Cmd+T`                 | New tab                                                            |
 | `Cmd+D` / `Cmd+Shift+D` | Split pane right / down                                            |
 | `Cmd+X`                 | Window mode — move, resize, zoom, and lay out panes                |
@@ -54,6 +55,54 @@ Launch Mistty and you get one window with a single session, tab, and pane. From 
 | `Cmd+1`…`Cmd+9`         | Focus tab N (`Ctrl+1`…`9` focus session N)                         |
 
 Every shortcut is rebindable. The [keyboard shortcuts reference](docs/user-guide/keyboard-shortcuts.md) lists them all.
+
+## Agent status and attention
+
+The sidebar and `Cmd+J` show Attention across Mistty windows. Each window's Sessions section stays local. Click a sidebar row or a notification banner, or select an Attention result in the picker, to focus the originating split. Press `Cmd+Shift+J` to cycle through outstanding items in order. In `Cmd+J`, start a search with `is:waiting` to show agents waiting for input. Add more terms to narrow the results, for example `is:waiting codex`.
+
+A pane can show an agent's status alongside an unread terminal notification. Viewing the pane acknowledges unread notifications and completions. A waiting item stays in Attention until the agent leaves the waiting state. A reviewed completion still shows Done on its pane until the agent starts work again or exits. Agent status and unread attention are cleared on app relaunch, even when Mistty restores the pane.
+
+Add or update these entries in `~/.config/mistty/config.toml`. The values shown are the defaults. Set `show_attention_toolbar = false` to hide the toolbar control while keeping sidebar, picker, and keyboard navigation.
+
+```toml
+[ui]
+show_attention_toolbar = true
+
+[shortcuts]
+next_attention = "cmd+shift+j"
+
+[integrations]
+claude = true
+codex = true
+```
+
+### Claude Code and Codex
+
+For new shells, Mistty puts the enabled wrappers on `PATH`. Each switch controls its own automatic wrapper. Open a new shell after changing either setting. Existing shells keep their current `PATH`, and an agent already running keeps the integration it started with. Shell aliases, functions, and later edits to `PATH` can take precedence. In Fish under nix-darwin, startup can reset `PATH` and `XDG_DATA_DIRS` before Fish loads the bundled Ghostty vendor integration. If the vendor integration is skipped, source it in your Fish configuration or use the explicit wrapper paths below.
+
+Run either wrapper explicitly in a Mistty pane even when its automatic entry is disabled.
+
+```sh
+"$MISTTY_BIN_DIR/claude" --resume
+"$MISTTY_BIN_DIR/codex" resume --last
+MISTTY_REAL_CODEX=/absolute/path/to/codex "$MISTTY_BIN_DIR/codex"
+```
+
+`MISTTY_REAL_CLAUDE` and `MISTTY_REAL_CODEX` select an absolute path to the underlying executable for that invocation. The wrappers support local interactive launches and resumes. Headless commands such as `claude --print` and `codex exec`, remote connections, and nested agents run without automatic tracking.
+
+- Claude Code loads Mistty's bundled plugin alongside your settings and hooks. Permission waiting requires a recognized native or Homebrew installation at version 2.1.335 or later. Older versions and unrecognized executable paths skip permission waiting. `AskUserQuestion` is excluded from automatic waiting status.
+- Codex receives Mistty's hooks as per-invocation configuration. A `-c` or `--config` entry that defines an event takes precedence for that event. Review new or changed Mistty hooks in Codex's startup prompt or with `/hooks`. Codex remains usable if you skip or decline trust. If Codex uses a shared background server, launch it with `--no-daemon` for pane tracking. Mistty accepts reports from the process started in the pane.
+
+### Reporting and querying pane status
+
+A foreground script can set status with `mistty-cli pane status`. Run it inside a Mistty pane to target that pane by default, or pass `--pane` with a pane ID. Status values are `working`, `needs-input`, `done`, and `idle`. Status belongs to the pane's live foreground job. Query a pane by ID or list the panes in a tab. The responses include agent and status when present as well as unread and attention flags and available notification details.
+
+```sh
+mistty-cli pane status needs-input
+mistty-cli pane status working --pane 12
+mistty-cli pane get 12 --format json
+mistty-cli pane list --tab 3 --format json
+```
 
 ## Documentation
 

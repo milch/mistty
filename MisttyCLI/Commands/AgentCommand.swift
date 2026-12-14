@@ -7,7 +7,7 @@ struct AgentCommand: ParsableCommand {
     static let configuration = CommandConfiguration(
         commandName: "agent",
         shouldDisplay: false,
-        subcommands: [Register.self, Hook.self]
+        subcommands: [Register.self, Hook.self, CodexArgs.self]
     )
 
     struct Register: ParsableCommand {
@@ -39,6 +39,20 @@ struct AgentCommand: ParsableCommand {
         }
     }
 
+    struct CodexArgs: ParsableCommand {
+        static let configuration = CommandConfiguration(commandName: "codex-args", shouldDisplay: false)
+
+        @Argument(parsing: .captureForPassthrough)
+        var argv: [String] = []
+
+        func run() throws {
+            guard argv.first == "--" else { throw ExitCode.failure }
+            let args = CodexHookArguments.make(argv: Array(argv.dropFirst()))
+            let output = Data(args.flatMap { $0.utf8 + [0] })
+            try FileHandle.standardOutput.write(contentsOf: output)
+        }
+    }
+
     struct Hook: ParsableCommand {
         @Argument var agent: String
 
@@ -49,6 +63,10 @@ struct AgentCommand: ParsableCommand {
                   let instance = environment["MISTTY_PANE_INSTANCE"].flatMap(UUID.init(uuidString:)),
                   let generation = environment["MISTTY_AGENT_GENERATION"].flatMap(UUID.init(uuidString:))
             else { return }
+            if agent == "codex" {
+                guard let launchPID = environment["MISTTY_WRAPPER_PID"].flatMap(pid_t.init),
+                      Self.hasAncestor(launchPID) else { return }
+            }
 
             let timeout = DispatchWorkItem { _exit(EXIT_SUCCESS) }
             DispatchQueue.global().asyncAfter(deadline: .now() + .seconds(1), execute: timeout)
@@ -71,6 +89,20 @@ struct AgentCommand: ParsableCommand {
                 method = "endAgent"
             }
             _ = try? IPCClient().call(method, params)
+        }
+
+        private static func hasAncestor(_ launchPID: pid_t) -> Bool {
+            guard launchPID > 1 else { return false }
+            var pid = getppid()
+            while pid > 1 {
+                if pid == launchPID { return true }
+                var info = proc_bsdinfo()
+                let size = Int32(MemoryLayout<proc_bsdinfo>.size)
+                guard proc_pidinfo(pid, PROC_PIDTBSDINFO, 0, &info, size) == size,
+                      let parent = pid_t(exactly: info.pbi_ppid), parent != pid else { return false }
+                pid = parent
+            }
+            return false
         }
     }
 }

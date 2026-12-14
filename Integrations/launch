@@ -73,7 +73,7 @@ passthrough() {
     exec "$real" "$@"
 }
 
-interactive_invocation() {
+interactive_claude_invocation() {
     local argument expect_value= first=
     for argument; do
         if [[ -n "$expect_value" ]]; then
@@ -82,23 +82,15 @@ interactive_invocation() {
         fi
         case "$argument" in
             --) break ;;
-            --help|-h|--version|-V) return 1 ;;
-        esac
-        case "$agent:$argument" in
-            claude:-p|claude:-p=*|claude:--print|claude:--print=*) return 1 ;;
-            claude:--settings|claude:--plugin-dir|claude:--model|claude:--permission-mode|claude:--add-dir|claude:--agent|claude:--system-prompt|claude:--append-system-prompt|claude:--mcp-config|claude:--name)
+            --help|-h|--version|-V|-p|-p=*|--print|--print=*) return 1 ;;
+            --settings|--plugin-dir|--model|--permission-mode|--add-dir|--agent|--system-prompt|--append-system-prompt|--mcp-config|--name)
                 expect_value=1 ;;
-            codex:-c|codex:--config|codex:-m|codex:--model|codex:-p|codex:--profile|codex:-s|codex:--sandbox|codex:-a|codex:--ask-for-approval|codex:-C|codex:--cd|codex:--add-dir|codex:-i|codex:--image|codex:--enable|codex:--disable)
-                expect_value=1 ;;
-            codex:--remote|codex:--remote=*) return 1 ;;
-            *:-*) ;;
+            -*) ;;
             *) [[ -n "$first" ]] || first=$argument ;;
         esac
     done
-    case "$agent:$first" in
-        claude:agents|claude:auth|claude:config|claude:doctor|claude:install|claude:mcp|claude:plugin|claude:setup-token|claude:update|claude:upgrade)
-            return 1 ;;
-        codex:exec|codex:e|codex:review|codex:login|codex:logout|codex:mcp|codex:mcp-server|codex:app-server|codex:app|codex:completion|codex:sandbox|codex:debug|codex:apply|codex:a|codex:cloud|codex:features|codex:help)
+    case "$first" in
+        agents|auth|config|doctor|install|mcp|plugin|setup-token|update|upgrade)
             return 1 ;;
     esac
     return 0
@@ -106,7 +98,7 @@ interactive_invocation() {
 
 if [[ "$depth" -gt 0 || -n "$MISTTY_AGENT_GENERATION" || -n "$CLAUDECODE" ||
       -n "$CODEX_THREAD_ID" || -z "$MISTTY_SOCKET" || -z "$MISTTY_PANE_ID" ||
-      -z "$MISTTY_PANE_INSTANCE" ]] || ! interactive_invocation "$@"; then
+      -z "$MISTTY_PANE_INSTANCE" ]]; then
     passthrough "$@"
 fi
 
@@ -115,18 +107,33 @@ cli=$bin_dir/../../MacOS/mistty-cli
 
 case "$agent" in
     claude)
+        interactive_claude_invocation "$@" || passthrough "$@"
         plugin=$resources/plugins/claude
         [[ -f "$plugin/.claude-plugin/plugin.json" && -f "$plugin/hooks/hooks.json" ]] ||
             passthrough "$@"
         integration_args=(--plugin-dir "$plugin")
         ;;
-    codex) passthrough "$@" ;;
+    codex)
+        integration_args=()
+        prepared=
+        while IFS= read -r -d '' argument; do
+            if [[ -z "$argument" ]]; then
+                prepared=1
+                break
+            fi
+            integration_args+=("$argument")
+        done < <("$cli" agent codex-args -- "$@" </dev/null 2>/dev/null && printf '\0')
+        [[ -n "$prepared" && "${#integration_args[@]}" -gt 0 ]] || passthrough "$@"
+        ;;
 esac
 
 generation=$("$cli" agent register "$agent" "$$" </dev/null 2>/dev/null) ||
     passthrough "$@"
 [[ -n "$generation" ]] || passthrough "$@"
 export MISTTY_AGENT_GENERATION=$generation MISTTY_BIN_DIR=$bin_dir MISTTY_AGENT_CLI=$cli
+if [[ "$agent" == codex ]]; then
+    exec "$real" "${integration_args[@]}" "$@"
+fi
 launch_args=()
 while [[ $# -gt 0 && "$1" != -- ]]; do
     launch_args+=("$1")

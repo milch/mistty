@@ -1,6 +1,7 @@
 import Foundation
 import XCTest
 @testable import Mistty
+@testable import MisttyShared
 
 final class AgentWrapperTests: XCTestCase {
   func testWrapperForwarding() throws {
@@ -38,6 +39,31 @@ final class AgentWrapperTests: XCTestCase {
     XCTAssertEqual(r.arguments, args)
     XCTAssertEqual(r.exit, 37)
     XCTAssertEqual(r.registration, "")
+  }
+
+  func testCodexPrependsHookArgumentsBeforeResume() throws {
+    let args = ["--config=hooks.Stop=[]", "resume", "--last", "--no-daemon", "--", "quoted prompt", ""]
+    let launch = try runFake(args, agent: "codex", prepare: true)
+    let overrides = CodexHookArguments.make(argv: args)
+    XCTAssertFalse(overrides.isEmpty)
+    XCTAssertEqual(launch.arguments, overrides + args)
+    XCTAssertEqual(launch.exit, 37)
+    let request = launch.registration.split(separator: "\n")
+    XCTAssertEqual(request.prefix(3), ["agent", "register", "codex"])
+    XCTAssertEqual(request.last.flatMap { Int32($0) }, launch.pid)
+  }
+
+  func testCodexFallsBackOnPreparationOrRegistrationFailure() throws {
+    let args = ["resume", "--last", "quoted prompt", ""]
+    let preparation = try runFake(args, agent: "codex", prepare: true, preparationSucceeds: false)
+    XCTAssertEqual(preparation.arguments, args)
+    XCTAssertEqual(preparation.registration, "")
+    XCTAssertEqual(preparation.exit, 37)
+
+    let registration = try runFake(args, agent: "codex", prepare: true, registrationSucceeds: false)
+    XCTAssertEqual(registration.arguments, args)
+    XCTAssertEqual(registration.exit, 37)
+    XCTAssertTrue(registration.registration.contains("register"))
   }
 
   func testNoSocketBypassesPreparedIntegration() throws {
@@ -94,7 +120,8 @@ final class AgentWrapperTests: XCTestCase {
     automatic: Bool = true,
     prepare: Bool = false,
     socket: Bool = true,
-    registrationSucceeds: Bool = true
+    registrationSucceeds: Bool = true,
+    preparationSucceeds: Bool = true
   ) throws -> Launch {
     let files = FileManager.default
     let root = try makeTemporaryDirectory()
@@ -136,6 +163,7 @@ final class AgentWrapperTests: XCTestCase {
     }
 
     let registrationLog = root.appendingPathComponent("registration")
+    let codexArgs = root.appendingPathComponent("codex-args")
     if prepare {
       let plugin = resources.appendingPathComponent("plugins/claude")
       for path in [".claude-plugin/plugin.json", "hooks/hooks.json"] {
@@ -143,7 +171,14 @@ final class AgentWrapperTests: XCTestCase {
         try files.createDirectory(at: manifest.deletingLastPathComponent(), withIntermediateDirectories: true)
         try "{}".write(to: manifest, atomically: true, encoding: .utf8)
       }
-      var helper = #"printf '%s\n' "$@" >> "$REGISTRATION_LOG""# + "\n"
+      try Data(CodexHookArguments.make(argv: args).flatMap { $0.utf8 + [0] }).write(to: codexArgs)
+      var helper = """
+        if [[ "$1:$2:$3" == agent:codex-args:-- ]]; then
+          /bin/cat "$CODEX_ARGS"
+          exit \(preparationSucceeds ? 0 : 1)
+        fi
+        """ + "\n"
+      helper += #"printf '%s\n' "$@" >> "$REGISTRATION_LOG""# + "\n"
       helper += registrationSucceeds ? "printf '%s\\n' 0C837AC4-5ECA-4E92-A676-F9430686D001" : "exit 1"
       try writeExecutable(helper, at: cliDir.appendingPathComponent("mistty-cli"))
     }
@@ -159,6 +194,7 @@ final class AgentWrapperTests: XCTestCase {
       "MISTTY_PANE_ID": "1",
       "MISTTY_PANE_INSTANCE": "BD417369-2548-4185-9206-EE883A3CD286",
       "REGISTRATION_LOG": registrationLog.path,
+      "CODEX_ARGS": codexArgs.path,
     ]
     if socket { process.environment?["MISTTY_SOCKET"] = root.appendingPathComponent("mistty.sock").path }
     if override { process.environment?["MISTTY_REAL_CLAUDE"] = alternate.path }
