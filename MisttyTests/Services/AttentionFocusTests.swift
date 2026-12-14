@@ -85,6 +85,51 @@ final class AttentionFocusTests: XCTestCase {
   }
 
   @MainActor
+  func testIntentionalJumpEndsOrdinaryEditing() {
+    TerminalSurfaceView.skipSurfaceCreation = true
+    defer { TerminalSurfaceView.skipSurfaceCreation = false }
+    let (store, window, pane) = makeFocusFixture()
+    defer { window.close() }
+    let field = NSTextField(frame: window.contentView?.bounds ?? .zero)
+    window.contentView?.addSubview(field)
+    window.makeFirstResponder(field)
+    XCTAssertTrue(AttentionFocus.hasTextResponder(in: window))
+
+    let token = UUID()
+    store.attentionFocusAttempt = (pane.id, token)
+    AttentionFocus.prepareWindowForJump(window)
+    XCTAssertFalse(AttentionFocus.hasTextResponder(in: window))
+
+    let surface = pane.surfaceView
+    window.contentView?.addSubview(surface)
+    store.finishAttentionFocus(token: token, pane: pane, window: window)
+    XCTAssertTrue(window.firstResponder === surface)
+  }
+
+  @MainActor
+  func testPendingJumpDoesNotEndEditingThatStartsAfterward() {
+    TerminalSurfaceView.skipSurfaceCreation = true
+    defer { TerminalSurfaceView.skipSurfaceCreation = false }
+    let (store, window, pane) = makeFocusFixture()
+    defer { window.close() }
+    let token = UUID()
+    store.attentionFocusAttempt = (pane.id, token)
+    AttentionFocus.prepareWindowForJump(window)
+
+    let field = NSTextField(frame: window.contentView?.bounds ?? .zero)
+    window.contentView?.addSubview(field)
+    window.makeFirstResponder(field)
+    XCTAssertTrue(AttentionFocus.hasTextResponder(in: window))
+    let responder = window.firstResponder
+
+    let surface = pane.surfaceView
+    window.contentView?.addSubview(surface)
+    store.finishAttentionFocus(token: token, pane: pane, window: window, retriesRemaining: 0)
+    XCTAssertTrue(window.firstResponder === responder)
+    XCTAssertNil(store.attentionFocusAttempt)
+  }
+
+  @MainActor
   private func makeFocusFixture() -> (WindowsStore, NSWindow, MisttyPane) {
     _ = NSApplication.shared
     let window = NSWindow(

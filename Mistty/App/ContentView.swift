@@ -41,6 +41,13 @@ struct ContentView: View {
       .onDisappear {
         commandRouter.unregister(windowID: state.id)
       }
+      .onReceive(NotificationCenter.default.publisher(for: AttentionFocus.willJumpToPane)) { notification in
+        guard let window = notification.object as? NSWindow,
+          window === windowsStore.trackedNSWindow(byId: state.id)?.window
+        else { return }
+        showingSessionManager = false
+        if directoryPickerVM != nil { dismissDirectoryPicker(restoreFocus: false) }
+      }
       .onReceive(NotificationCenter.default.publisher(for: AttentionFocus.terminalFocusChanged)) { notification in
         guard let surface = notification.object as? TerminalSurfaceView,
           let window = surface.window,
@@ -443,11 +450,11 @@ struct ContentView: View {
     }
   }
 
-  private func dismissDirectoryPicker() {
+  private func dismissDirectoryPicker(restoreFocus: Bool = true) {
     directoryPickerVM = nil
     reparentTargetSessionID = nil
     removeDirectoryPickerMonitor()
-    returnFocusToActivePane()
+    if restoreFocus { returnFocusToActivePane() }
   }
 
   private func installDirectoryPickerMonitor(vm: DirectoryPickerViewModel, session: MisttySession) {

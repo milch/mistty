@@ -2,6 +2,15 @@ import AppKit
 
 enum AttentionFocus {
   static let terminalFocusChanged = Notification.Name("MisttyTerminalFocusChanged")
+  static let willJumpToPane = Notification.Name("MisttyWillJumpToAttentionPane")
+
+  @MainActor
+  static func prepareWindowForJump(_ window: NSWindow) {
+    NotificationCenter.default.post(name: willJumpToPane, object: window)
+    if hasTextResponder(in: window) {
+      window.makeFirstResponder(nil)
+    }
+  }
 
   @MainActor
   static func hasTextResponder(in window: NSWindow) -> Bool {
@@ -87,6 +96,7 @@ extension WindowsStore {
 
     let token = UUID()
     attentionFocusAttempt = (paneID, token)
+    AttentionFocus.prepareWindowForJump(window)
     resolved.window.activeSession?.hideActivePopup()
     if resolved.window.activeSession !== resolved.session {
       resolved.session.hideActivePopup()
