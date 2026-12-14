@@ -166,6 +166,7 @@ bundle: build
       cp Mistty/Resources/AppIcon.icns "$APP/Contents/Resources/"
     fi
     just _copy-ghostty-resources "$APP"
+    just _copy-integrations "$APP"
     # Sign the dev build with `com.apple.security.get-task-allow` so Xcode's
     # Memory Graph Debugger / sample / leaks etc. can attach via task_for_pid.
     # Release builds do NOT get this entitlement (see `bundle-release`).
@@ -186,8 +187,58 @@ bundle-release: build-release
     cp Mistty/Resources/Info.plist "$APP/Contents/"
     cp Mistty/Resources/AppIcon.icns "$APP/Contents/Resources/"
     just _copy-ghostty-resources "$APP"
+    just _copy-integrations "$APP"
     codesign -s - -f "$APP"
     echo "Bundled: $APP"
+
+[private]
+_copy-integrations app:
+    #!/bin/bash
+    set -euo pipefail
+    resources="{{app}}/Contents/Resources"
+    cp -pR Integrations/. "$resources/"
+    for agent in claude codex; do
+      mkdir -p "$resources/shims/$agent"
+      ln -s "../../bin/$agent" "$resources/shims/$agent/$agent"
+    done
+    zshenv="$resources/ghostty/shell-integration/zsh/.zshenv"
+    fishconf="$resources/ghostty/shell-integration/fish/vendor_conf.d/ghostty-shell-integration.fish"
+    if [ -f "$zshenv" ]; then
+      cat > "$zshenv.new" <<'EOF'
+    if [[ -n "${MISTTY_SHIM_PATH-}" ]]; then
+      () {
+        local shim
+        local -a missing
+        for shim in "${(@s.:.)MISTTY_SHIM_PATH}"; do
+          (( ${path[(Ie)$shim]} )) || missing+=("$shim")
+        done
+        path=("${missing[@]}" "${path[@]}")
+      }
+      unset MISTTY_SHIM_PATH
+    fi
+    EOF
+      cat "$zshenv" >> "$zshenv.new"
+      mv "$zshenv.new" "$zshenv"
+    fi
+    if [ -f "$fishconf" ]; then
+      cat > "$fishconf.new" <<'EOF'
+    if status is-interactive; and test -n "$MISTTY_SHIM_PATH"; and not functions -q __mistty_restore_shim_path
+      function __mistty_restore_shim_path --on-event fish_prompt
+        set -l missing
+        for shim in (string split : -- "$MISTTY_SHIM_PATH")
+          if not contains -- "$shim" $PATH
+            set -a missing "$shim"
+          end
+        end
+        set -gx PATH $missing $PATH
+        set -eg MISTTY_SHIM_PATH
+        functions -e __mistty_restore_shim_path
+      end
+    end
+    EOF
+      cat "$fishconf" >> "$fishconf.new"
+      mv "$fishconf.new" "$fishconf"
+    fi
 
 # Copy libghostty's bundled resources (themes, shell-integration, terminfo)
 # into the target `.app/Contents/Resources/`. Without this, a UI-launched

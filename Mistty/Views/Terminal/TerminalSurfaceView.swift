@@ -252,7 +252,31 @@ final class TerminalSurfaceView: NSView {
       ("MISTTY_PANE_INSTANCE", paneIdentity.instance.uuidString),
     ]
     if let resources = Bundle.main.resourceURL {
-      environment.append(("MISTTY_BIN_DIR", resources.appendingPathComponent("bin").path))
+      let inherited = ProcessInfo.processInfo.environment
+      let bin = resources.appendingPathComponent("bin")
+      environment.append(("MISTTY_BIN_DIR", bin.path))
+
+      let allShims = IntegrationConfig()
+      var replacedShims = Set(allShims.shimDirectories(in: resources))
+      if let inheritedBin = inherited["MISTTY_BIN_DIR"], inheritedBin.hasPrefix("/") {
+        let inheritedResources = URL(fileURLWithPath: inheritedBin).deletingLastPathComponent()
+        replacedShims.formUnion(allShims.shimDirectories(in: inheritedResources))
+      }
+      let enabledShims = MisttyConfig.current.integrations.shimDirectories(in: resources)
+        .filter { FileManager.default.fileExists(atPath: $0) }
+      if !enabledShims.isEmpty || inherited["MISTTY_SHIM_PATH"] != nil {
+        environment.append(("MISTTY_SHIM_PATH", enabledShims.joined(separator: ":")))
+      }
+      let inheritedPath = inherited["PATH"] ?? "/usr/bin:/bin:/usr/sbin:/sbin"
+      let inheritedDirectories = inheritedPath.components(separatedBy: ":")
+      var directories = enabledShims + inheritedDirectories.filter { !replacedShims.contains($0) }
+      if directories != inheritedDirectories {
+        if let executable = Bundle.main.executableURL?.deletingLastPathComponent().path,
+           !directories.contains(executable) {
+          directories.append(executable)
+        }
+        environment.append(("PATH", directories.joined(separator: ":")))
+      }
     }
 
     var strings: [CChar] = []

@@ -1,0 +1,135 @@
+#!/bin/bash
+
+agent=${0##*/}
+case "$agent" in
+    claude) override=${MISTTY_REAL_CLAUDE-} ;;
+    codex) override=${MISTTY_REAL_CODEX-} ;;
+    *) exit 127 ;;
+esac
+
+case "$0" in
+    /*) entry=$0 ;;
+    *) entry=$PWD/$0 ;;
+esac
+while [[ -L "$entry" ]]; do
+    link=$(/usr/bin/readlink "$entry") || exit 127
+    case "$link" in
+        /*) entry=$link ;;
+        *) entry=${entry%/*}/$link ;;
+    esac
+done
+resources=$(cd -P -- "${entry%/*}" && pwd -P) || exit 127
+bin_dir=$resources/bin
+if [[ "$MISTTY_BIN_DIR" -ef "$bin_dir" ]]; then
+    bin_dir=$MISTTY_BIN_DIR
+fi
+
+depth=${MISTTY_WRAPPER_DEPTH:-0}
+if [[ ! "$depth" =~ ^[0-9]$ || "$depth" -ge 8 ]]; then
+    printf 'Mistty: recursive launcher for %s\n' "$agent" >&2
+    exit 127
+fi
+previous=
+if [[ "${MISTTY_WRAPPER_PID-}" = "$$" ]]; then
+    previous=${MISTTY_WRAPPER_TARGET-}
+fi
+
+real=
+if [[ "$override" = /* && -f "$override" && -x "$override" &&
+      ! "$override" -ef "$entry" && ! "$override" -ef "$previous" ]]; then
+    real=$override
+fi
+remaining=${PATH-/usr/bin:/bin}:
+search_path=()
+while [[ -n "$remaining" ]]; do
+    directory=${remaining%%:*}
+    remaining=${remaining#*:}
+    location=${directory:-.}
+    if [[ ! "$location" -ef "$bin_dir" &&
+          ! "$location" -ef "$resources/shims/claude" &&
+          ! "$location" -ef "$resources/shims/codex" ]]; then
+        search_path+=("$directory")
+    fi
+    candidate=$location/$agent
+    if [[ -z "$real" && -f "$candidate" && -x "$candidate" &&
+          ! "$candidate" -ef "$entry" && ! "$candidate" -ef "$previous" ]]; then
+        case "$candidate" in
+            /*) real=$candidate ;;
+            *) real=$PWD/$candidate ;;
+        esac
+    fi
+done
+
+if [[ -z "$real" ]]; then
+    printf 'Mistty: could not find an executable for %s\n' "$agent" >&2
+    exit 127
+fi
+
+export PATH="$(IFS=:; printf '%s' "${search_path[*]}")"
+export MISTTY_WRAPPER_PID=$$ MISTTY_WRAPPER_TARGET=$real
+export MISTTY_WRAPPER_DEPTH=$((depth + 1))
+
+passthrough() {
+    exec "$real" "$@"
+}
+
+interactive_invocation() {
+    local argument expect_value= first=
+    for argument; do
+        if [[ -n "$expect_value" ]]; then
+            expect_value=
+            continue
+        fi
+        case "$argument" in
+            --) break ;;
+            --help|-h|--version|-V) return 1 ;;
+        esac
+        case "$agent:$argument" in
+            claude:-p|claude:-p=*|claude:--print|claude:--print=*) return 1 ;;
+            claude:--settings|claude:--plugin-dir|claude:--model|claude:--permission-mode|claude:--add-dir|claude:--agent|claude:--system-prompt|claude:--append-system-prompt|claude:--mcp-config|claude:--name)
+                expect_value=1 ;;
+            codex:-c|codex:--config|codex:-m|codex:--model|codex:-p|codex:--profile|codex:-s|codex:--sandbox|codex:-a|codex:--ask-for-approval|codex:-C|codex:--cd|codex:--add-dir|codex:-i|codex:--image|codex:--enable|codex:--disable)
+                expect_value=1 ;;
+            codex:--remote|codex:--remote=*) return 1 ;;
+            *:-*) ;;
+            *) [[ -n "$first" ]] || first=$argument ;;
+        esac
+    done
+    case "$agent:$first" in
+        claude:agents|claude:auth|claude:config|claude:doctor|claude:install|claude:mcp|claude:plugin|claude:setup-token|claude:update|claude:upgrade)
+            return 1 ;;
+        codex:exec|codex:e|codex:review|codex:login|codex:logout|codex:mcp|codex:mcp-server|codex:app-server|codex:app|codex:completion|codex:sandbox|codex:debug|codex:apply|codex:a|codex:cloud|codex:features|codex:help)
+            return 1 ;;
+    esac
+    return 0
+}
+
+if [[ "$depth" -gt 0 || -n "$MISTTY_AGENT_GENERATION" || -n "$CLAUDECODE" ||
+      -n "$CODEX_THREAD_ID" || -z "$MISTTY_SOCKET" || -z "$MISTTY_PANE_ID" ||
+      -z "$MISTTY_PANE_INSTANCE" ]] || ! interactive_invocation "$@"; then
+    passthrough "$@"
+fi
+
+cli=$bin_dir/../../MacOS/mistty-cli
+[[ -x "$cli" ]] || passthrough "$@"
+
+case "$agent" in
+    claude)
+        plugin=$resources/plugins/claude
+        [[ -f "$plugin/.claude-plugin/plugin.json" && -f "$plugin/hooks/hooks.json" ]] ||
+            passthrough "$@"
+        integration_args=(--plugin-dir "$plugin")
+        ;;
+    codex) passthrough "$@" ;;
+esac
+
+generation=$("$cli" agent register "$agent" "$$" </dev/null 2>/dev/null) ||
+    passthrough "$@"
+[[ -n "$generation" ]] || passthrough "$@"
+export MISTTY_AGENT_GENERATION=$generation MISTTY_BIN_DIR=$bin_dir
+launch_args=()
+while [[ $# -gt 0 && "$1" != -- ]]; do
+    launch_args+=("$1")
+    shift
+done
+exec "$real" "${launch_args[@]}" "${integration_args[@]}" "$@"

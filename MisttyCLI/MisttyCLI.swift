@@ -11,6 +11,7 @@ struct MisttyCLI: ParsableCommand {
             SessionCommand.self,
             TabCommand.self,
             PaneCommand.self,
+            AgentCommand.self,
             WindowCommand.self,
             PopupCommand.self,
             ConfigCommand.self,

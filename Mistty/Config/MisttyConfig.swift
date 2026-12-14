@@ -175,6 +175,19 @@ struct UIConfig: Sendable, Equatable {
   }
 }
 
+struct IntegrationConfig: Sendable, Equatable {
+  var claude = true
+  var codex = true
+
+  func shimDirectories(in resources: URL) -> [String] {
+    let shims = resources.appendingPathComponent("shims")
+    var directories: [String] = []
+    if claude { directories.append(shims.appendingPathComponent("claude").path) }
+    if codex { directories.append(shims.appendingPathComponent("codex").path) }
+    return directories
+  }
+}
+
 struct MisttyConfig: Sendable, Equatable {
   /// UI-visible fallback values for the top-level ghostty passthrough keys
   /// when the user hasn't set them. Used by `SettingsView` to populate
@@ -208,6 +221,7 @@ struct MisttyConfig: Sendable, Equatable {
   var ghostty: GhosttyPassthroughConfig = GhosttyPassthroughConfig()
   var restore: RestoreConfig = RestoreConfig()
   var notifications: NotificationsConfig = NotificationsConfig()
+  var integrations = IntegrationConfig()
 
   /// Absolute path to the `zoxide` binary. When set, `ZoxideService` uses
   /// this directly instead of probing common install locations or spawning
@@ -419,6 +433,10 @@ struct MisttyConfig: Sendable, Equatable {
           env: env
         )
       }
+    }
+    if let integrations = table["integrations"]?.table {
+      if let claude = integrations["claude"]?.bool { config.integrations.claude = claude }
+      if let codex = integrations["codex"]?.bool { config.integrations.codex = codex }
     }
     if let notifTable = table["notifications"]?.table {
       if let enabled = notifTable["enabled"]?.bool {
@@ -666,6 +684,12 @@ struct MisttyConfig: Sendable, Equatable {
       lines.append("")
       lines.append("[notifications]")
       lines.append("enabled = \(notifications.enabled)")
+    }
+    if integrations != IntegrationConfig() {
+      lines.append("")
+      lines.append("[integrations]")
+      lines.append("claude = \(integrations.claude)")
+      lines.append("codex = \(integrations.codex)")
     }
     let defaultBindings = ShortcutAction.defaults
     let userBindings = shortcuts.bindings
