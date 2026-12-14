@@ -488,7 +488,9 @@ final class MisttyIPCService: Sendable {
         throw MisttyIPC.error(.invalidArgument, "Agent launch has exited")
       }
       try self.bindAgentSession(sessionID, to: pane)
-      if current.agent == "claude", status == .needsInput, !current.launch.supportsClaudePermissionRecovery {
+      if sessionID != nil, current.agent == "claude", status == .needsInput,
+        !current.launch.supportsClaudePermissionRecovery
+      {
         return nil
       }
       store.record(.agent(current.agent, status), paneID: pane.id, viewed: store.viewedPaneID == pane.id)
@@ -513,7 +515,7 @@ final class MisttyIPCService: Sendable {
 
   @MainActor
   private func bindAgentSession(_ sessionID: String?, to pane: MisttyPane) throws {
-    if let sessionID, !pane.bindAgentSession(sessionID) {
+    guard pane.bindAgentSession(sessionID) else {
       throw MisttyIPC.error(.invalidArgument, "Agent session is stale")
     }
   }

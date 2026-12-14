@@ -168,7 +168,7 @@ final class MisttyPane: Identifiable {
     timer.activate()
   }
 
-  func bindAgentSession(_ sessionID: String) -> Bool {
+  func bindAgentSession(_ sessionID: String?) -> Bool {
     agentLaunch?.launch.bindSession(sessionID) == true
   }
 

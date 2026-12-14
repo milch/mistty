@@ -123,6 +123,39 @@ final class AgentHookTests: XCTestCase {
   }
 
   @MainActor
+  func testSessionlessReportsAreAcceptedUntilLaunchBindsSession() async throws {
+    let store = WindowsStore()
+    let session = store.createWindow().createSession(name: "test", directory: URL(fileURLWithPath: "/tmp"))
+    let pane = try XCTUnwrap(session.activeTab?.activePane)
+    let service = MisttyIPCService(windowsStore: store)
+    let legacy = try XCTUnwrap(pane.registerAgent(pid: getpid(), agent: "claude", store: store))
+
+    let legacyReport = await request(
+      "reportAgent", launch: legacy, service: service, extra: ["status": "needs-input"])
+    XCTAssertNil(legacyReport)
+    XCTAssertNil(pane.agentLaunch?.launch.sessionID)
+    XCTAssertEqual(pane.attention.status, .needsInput)
+
+    let legacyEnd = await request("endAgent", launch: legacy, service: service, extra: [:])
+    XCTAssertNil(legacyEnd)
+    XCTAssertNil(pane.agentLaunch)
+
+    let bound = try XCTUnwrap(pane.registerAgent(pid: getpid(), agent: "claude", store: store))
+    let boundReport = await request(
+      "reportAgent", launch: bound, service: service, extra: ["sessionID": "root", "status": "working"])
+    XCTAssertNil(boundReport)
+    XCTAssertEqual(pane.agentLaunch?.launch.sessionID, "root")
+
+    let missingReport = await request(
+      "reportAgent", launch: bound, service: service, extra: ["status": "done"])
+    XCTAssertEqual(missingReport, .invalidArgument)
+    let missingEnd = await request("endAgent", launch: bound, service: service, extra: [:])
+    XCTAssertEqual(missingEnd, .invalidArgument)
+    XCTAssertEqual(pane.attention.status, .working)
+    XCTAssertEqual(pane.agentLaunch?.launch.sessionID, "root")
+  }
+
+  @MainActor
   func testMatchingHookSessionsAreIndependentAcrossPanes() async throws {
     let store = WindowsStore()
     let window = store.createWindow()

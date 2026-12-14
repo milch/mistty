@@ -20,7 +20,8 @@ struct AgentLaunch: Sendable {
     self.identity == identity && self.generation == generation
   }
 
-  mutating func bindSession(_ id: String) -> Bool {
+  mutating func bindSession(_ id: String?) -> Bool {
+    guard let id else { return sessionID == nil }
     guard !id.isEmpty else { return false }
     if let sessionID {
       return sessionID == id
