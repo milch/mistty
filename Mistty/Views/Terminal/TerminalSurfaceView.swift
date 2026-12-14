@@ -92,7 +92,13 @@ final class TerminalSurfaceView: NSView {
   /// grab in `viewDidMoveToWindow` so that re-mounting a multi-pane session
   /// doesn't hand keyboard input to whichever pane happens to be hosted last.
   /// Plumbed in from SwiftUI via `TerminalSurfaceRepresentable`.
-  var isActive: Bool = false
+  var isActive = false {
+    didSet {
+      if isActive, keyboardFocusPending, window != nil { requestKeyboardFocus() }
+    }
+  }
+
+  private var keyboardFocusPending = false
 
   /// Back-reference to the owning pane (set by MisttyPane).
   weak var pane: MisttyPane?
@@ -296,6 +302,15 @@ final class TerminalSurfaceView: NSView {
 
   override var acceptsFirstResponder: Bool { true }
 
+  func requestKeyboardFocus() {
+    guard let window else {
+      keyboardFocusPending = true
+      return
+    }
+    keyboardFocusPending = false
+    window.makeFirstResponder(self)
+  }
+
   override func becomeFirstResponder() -> Bool {
     if let surface { ghostty_surface_set_focus(surface, true) }
     NotificationCenter.default.post(name: AttentionFocus.terminalFocusChanged, object: self)
@@ -393,9 +408,7 @@ final class TerminalSurfaceView: NSView {
     NotificationCenter.default.post(name: AttentionFocus.terminalFocusChanged, object: self)
     guard window != nil else { return }
     setFrameSize(frame.size)
-    if isActive {
-      window?.makeFirstResponder(self)
-    }
+    if isActive { requestKeyboardFocus() }
     // Register drag types only once the view is attached to a window.
     // Calling this from `init` deadlocks unit tests by waking AppKit's
     // global pasteboard / drag machinery before the test runloop is ready;

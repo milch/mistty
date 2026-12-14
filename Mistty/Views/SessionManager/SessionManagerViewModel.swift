@@ -118,6 +118,7 @@ final class SessionManagerViewModel {
 
   var filteredItems: [SessionManagerItem] = []
   var selectedIndex = 0
+  private(set) var didConfirmSelection = false
   var matchResults: [String: ItemMatchResult] = [:]
 
   let state: WindowState
@@ -392,6 +393,7 @@ final class SessionManagerViewModel {
 
   func confirmSelection(modifierFlags: NSEvent.ModifierFlags = []) {
     guard selectedIndex < filteredItems.count else { return }
+    didConfirmSelection = true
     let item = filteredItems[selectedIndex]
 
     if let key = item.frecencyKey {

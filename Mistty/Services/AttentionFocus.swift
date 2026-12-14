@@ -51,11 +51,15 @@ extension WindowsStore {
     record(.review, paneID: paneID, viewed: true)
   }
 
-  func restoreFocusAfterAttentionPicker(in state: WindowState) {
+  func restoreFocusAfterSessionPicker(in state: WindowState, confirmedSelection: Bool) {
     guard attentionFocusAttempt == nil, let pane = state.activeSession?.activeTab?.activePane
     else { return }
-    attentionPickerRestoringPaneID = pane.id
+    attentionPickerRestoringPaneID = confirmedSelection ? nil : pane.id
     pane.focusKeyboardInput()
+    if confirmedSelection {
+      scheduleAttentionReview()
+      return
+    }
     DispatchQueue.main.async { [weak self] in
       DispatchQueue.main.async { [weak self] in
         if self?.attentionPickerRestoringPaneID == pane.id {

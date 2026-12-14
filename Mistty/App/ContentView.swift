@@ -230,6 +230,7 @@ struct ContentView: View {
           installKeyMonitor(vm: vm)
         } else {
           removeKeyMonitor()
+          let confirmedSelection = sessionManagerVM?.didConfirmSelection == true
           sessionManagerVM = nil
           // The session manager's NSTextField holds first responder while
           // open; without an explicit hand-back AppKit leaves the text
@@ -238,7 +239,7 @@ struct ContentView: View {
           // over our "Window Mode" equivalent (both bound to Cmd-X), so
           // window mode appears to ignore the shortcut until something
           // else forces focus back to the terminal.
-          windowsStore.restoreFocusAfterAttentionPicker(in: state)
+          windowsStore.restoreFocusAfterSessionPicker(in: state, confirmedSelection: confirmedSelection)
         }
       }
       .onChange(of: state.sidebarVisible) { _, _ in
