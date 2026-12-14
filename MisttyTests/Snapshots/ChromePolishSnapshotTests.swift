@@ -128,6 +128,27 @@ final class ChromePolishSnapshotTests: XCTestCase {
 
   // MARK: - Sidebar row
 
+  func test_sidebar_attentionAndSessionsHeaders() throws {
+    let windowsStore = WindowsStore()
+    let state = windowsStore.createWindow()
+    let session = state.createSession(
+      name: "mistty", directory: URL(fileURLWithPath: "/Users/me/Developer/mistty"))
+    let pane = try XCTUnwrap(session.activeTab?.activePane)
+    pane.processTitle = "Review changes"
+    windowsStore.record(.agent("claude", .needsInput), paneID: pane.id, viewed: false)
+    session.addTab()
+    let second = try XCTUnwrap(session.activeTab?.activePane)
+    second.processTitle = "Run tests"
+    windowsStore.record(.agent("codex", .done), paneID: second.id, viewed: false)
+
+    let size = CGSize(width: 220, height: 320)
+    let view = SidebarView(state: state, windowsStore: windowsStore, width: .constant(size.width))
+      .frame(width: size.width, height: size.height)
+      .background(Color(NSColor.windowBackgroundColor))
+
+    assertSnapshot(of: host(view, size: size), as: .image(size: size), named: "sidebar-headers")
+  }
+
   func test_sidebar_sessionRow_withProcessIcon() {
     let windowsStore = WindowsStore()
     let store = windowsStore.createWindow()

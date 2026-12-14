@@ -67,24 +67,13 @@ struct SidebarView: View {
     let attention = windowsStore.attentionRows
     List {
       if !attention.isEmpty {
-        Section {
-          ForEach(attention, id: \.sidebarID) { row in
-            attentionButton(row)
-          }
-        } header: {
-          HStack {
-            Text("ATTENTION")
-            Spacer()
-            Text(attention.count.formatted())
-              .monospacedDigit()
-          }
+        sidebarHeader("ATTENTION", count: attention.count)
           .accessibilityLabel("Attention, \(attention.count) items")
+        ForEach(attention, id: \.sidebarID) { row in
+          attentionButton(row)
         }
       }
-      Text("SESSIONS")
-        .font(.caption.weight(.semibold))
-        .foregroundStyle(.secondary)
-        .accessibilityAddTraits(.isHeader)
+      sidebarHeader("SESSIONS")
       ForEach(state.sessions, id: \.sidebarID) { session in
         SessionRowView(session: session, state: state, tabBarVisible: tabBarVisible)
       }
@@ -98,6 +87,24 @@ struct SidebarView: View {
     .overlay(alignment: .trailing) {
       SidebarDragHandle(width: $width)
     }
+  }
+
+  private func sidebarHeader(_ title: LocalizedStringKey, count: Int? = nil) -> some View {
+    HStack(spacing: 6) {
+      Text(title)
+      if let count {
+        Text(count.formatted())
+          .monospacedDigit()
+          .padding(.horizontal, 5)
+          .frame(minWidth: 16, minHeight: 16)
+          .background(.primary.opacity(0.10), in: Capsule())
+      }
+    }
+    .font(.caption.weight(.semibold))
+    .fixedSize(horizontal: true, vertical: false)
+    .foregroundStyle(.secondary)
+    .accessibilityElement(children: .combine)
+    .accessibilityAddTraits(.isHeader)
   }
 
   private func attentionButton(_ row: AttentionRow) -> some View {
