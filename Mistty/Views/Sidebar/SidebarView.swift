@@ -159,11 +159,20 @@ private struct AgentStatusIndicator: View {
     Group {
       switch status {
       case .needsInput:
-        badge("exclamationmark", light: Color(red: 0.73, green: 0.30, blue: 0), dark: .orange)
+        badge(
+          "exclamationmark",
+          light: Color(red: 0.84, green: 0.48, blue: 0.13),
+          dark: Color(red: 0.91, green: 0.63, blue: 0.30))
       case .working:
-        badge("play.fill", light: Color(red: 0.04, green: 0.37, blue: 0.80), dark: .blue)
+        badge(
+          "play.fill",
+          light: Color(red: 0.24, green: 0.49, blue: 0.81),
+          dark: Color(red: 0.36, green: 0.65, blue: 0.93))
       case .done:
-        badge("checkmark", light: Color(red: 0.02, green: 0.48, blue: 0.22), dark: .green)
+        badge(
+          "checkmark",
+          light: Color(red: 0.16, green: 0.58, blue: 0.35),
+          dark: Color(red: 0.32, green: 0.76, blue: 0.47))
       case .idle: Text("○").foregroundStyle(.secondary).frame(width: 14)
       case nil: Text("•").foregroundStyle(.secondary).frame(width: 14)
       }
@@ -175,8 +184,8 @@ private struct AgentStatusIndicator: View {
 
   private func badge(_ symbol: String, light: Color, dark: Color) -> some View {
     Image(systemName: symbol)
-      .font(.system(size: 9, weight: .heavy))
-      .foregroundStyle(colorScheme == .dark ? Color.black : .white)
+      .font(.system(size: 9, weight: .bold))
+      .foregroundStyle(colorScheme == .dark ? Color(white: 0.18) : .white)
       .frame(width: 17, height: 17)
       .background(colorScheme == .dark ? dark : light, in: Circle())
   }
