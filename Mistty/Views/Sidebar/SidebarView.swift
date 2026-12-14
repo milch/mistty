@@ -92,6 +92,7 @@ struct SidebarView: View {
   private func sidebarHeader(_ title: LocalizedStringKey, count: Int? = nil) -> some View {
     HStack(spacing: 6) {
       Text(title)
+        .font(.callout.weight(.semibold))
       if let count {
         Text(count.formatted())
           .monospacedDigit()
