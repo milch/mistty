@@ -59,6 +59,69 @@ final class AgentHookTests: XCTestCase {
     XCTAssertThrowsError(try AgentHook.action(agent: "claude", input: Data("not JSON".utf8)))
   }
 
+  func testClaudePermissionRecoveryVersionFloor() {
+    for path in [
+      "/Users/test/.local/share/claude/versions/2.1.335",
+      "/Users/test/.local/share/claude/versions/2.1.346",
+      "/opt/homebrew/Caskroom/claude-code/2.2.0/claude",
+      "/opt/homebrew/Caskroom/claude-code@latest/3.0.0/claude",
+    ] {
+      XCTAssertTrue(AgentLaunch.supportsClaudePermissionRecovery(at: path), path)
+    }
+    for path in [
+      "/Users/test/.local/share/claude/versions/2.1.334",
+      "/Users/test/.local/share/claude/versions/2.1.335-beta",
+      "/Users/test/.local/share/claude/versions/2.1.+335",
+      "/Users/test/.local/share/claude/versions/2.1",
+      "/opt/homebrew/Caskroom/claude-code/2.1.332/claude",
+      "/opt/homebrew/Caskroom/other/2.1.346/claude",
+      "/usr/local/bin/claude",
+    ] {
+      XCTAssertFalse(AgentLaunch.supportsClaudePermissionRecovery(at: path), path)
+    }
+  }
+
+  @MainActor
+  func testClaudePermissionWaitingUsesRunningExecutableVersion() async throws {
+    let store = WindowsStore()
+    let session = store.createWindow().createSession(name: "test", directory: URL(fileURLWithPath: "/tmp"))
+    let pane = try XCTUnwrap(session.activeTab?.activePane)
+    let service = MisttyIPCService(windowsStore: store)
+    let launch = try XCTUnwrap(pane.registerAgent(pid: getpid(), agent: "claude", store: store))
+
+    for status in ["working", "needs-input"] {
+      let report = await request(
+        "reportAgent", launch: launch, service: service,
+        extra: ["sessionID": "root", "status": status])
+      XCTAssertNil(report)
+      XCTAssertEqual(pane.attention.status, .working)
+    }
+
+    let files = FileManager.default
+    let tempDirectory = files.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+    let releases = tempDirectory.appendingPathComponent("claude/versions")
+    try files.createDirectory(at: releases, withIntermediateDirectories: true)
+    defer { try? files.removeItem(at: tempDirectory) }
+
+    let executable = releases.appendingPathComponent("2.1.346")
+    try files.copyItem(at: URL(fileURLWithPath: "/bin/sleep"), to: executable)
+    let process = Process()
+    process.executableURL = executable
+    process.arguments = ["30"]
+    try process.run()
+    defer {
+      process.terminate()
+      process.waitUntilExit()
+    }
+
+    let supported = try XCTUnwrap(pane.registerAgent(pid: process.processIdentifier, agent: "claude", store: store))
+    let report = await request(
+      "reportAgent", launch: supported, service: service,
+      extra: ["sessionID": "new-root", "status": "needs-input"])
+    XCTAssertNil(report)
+    XCTAssertEqual(pane.attention.status, .needsInput)
+  }
+
   @MainActor
   func testMatchingHookSessionsAreIndependentAcrossPanes() async throws {
     let store = WindowsStore()
@@ -95,13 +158,13 @@ final class AgentHookTests: XCTestCase {
 
     let report = await request(
       "reportAgent", launch: second, service: service,
-      extra: ["sessionID": "second", "status": "needs-input"])
+      extra: ["sessionID": "second", "status": "done"])
     XCTAssertNil(report)
     let end = await request("endAgent", launch: first, service: service, extra: ["sessionID": "first"])
     XCTAssertNil(end)
     XCTAssertNil(firstPane.agentLaunch)
     XCTAssertNil(firstPane.attention.status)
-    XCTAssertEqual(secondPane.attention.status, .needsInput)
+    XCTAssertEqual(secondPane.attention.status, .done)
 
     let replacement = try XCTUnwrap(firstPane.registerAgent(pid: getpid(), agent: "claude", store: store))
     let resumed = await request(

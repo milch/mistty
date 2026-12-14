@@ -488,6 +488,9 @@ final class MisttyIPCService: Sendable {
         throw MisttyIPC.error(.invalidArgument, "Agent launch has exited")
       }
       try self.bindAgentSession(sessionID, to: pane)
+      if current.agent == "claude", status == .needsInput, !current.launch.supportsClaudePermissionRecovery {
+        return nil
+      }
       store.record(.agent(current.agent, status), paneID: pane.id, viewed: store.viewedPaneID == pane.id)
       return nil
     }
