@@ -105,8 +105,7 @@ struct SidebarView: View {
     switch row.reason {
     case .waiting: indicator = AgentStatusIndicator(.needsInput)
     case .completed: indicator = AgentStatusIndicator(.done)
-    case .notification: indicator = AgentStatusIndicator(
-      glyph: Text("•"), color: .secondary, label: "Notification")
+    case .notification: indicator = .notification
     }
     let isRemote = row.windowID != state.id
     let context = "\(row.title), \(indicator.label), session \(row.session), window \(row.windowID)"
@@ -137,35 +136,49 @@ struct SidebarView: View {
 }
 
 private struct AgentStatusIndicator: View {
-  let glyph: Text
-  let color: Color
-  let label: String
+  @Environment(\.colorScheme) private var colorScheme
+  let status: AgentStatus?
 
-  init(glyph: Text, color: Color, label: String) {
-    self.glyph = glyph
-    self.color = color
-    self.label = label
+  static var notification: Self { Self(nil) }
+
+  init(_ status: AgentStatus?) {
+    self.status = status
   }
 
-  init(_ status: AgentStatus) {
+  var label: String {
     switch status {
-    case .needsInput:
-      self.init(glyph: Text(Image(systemName: "exclamationmark.circle.fill")), color: .orange, label: "Waiting for input")
-    case .working:
-      self.init(glyph: Text(Image(systemName: "play.circle.fill")), color: .blue, label: "Running")
-    case .done:
-      self.init(glyph: Text(Image(systemName: "checkmark.circle.fill")), color: .green, label: "Completed")
-    case .idle: self.init(glyph: Text("○"), color: .secondary, label: "Idle")
+    case .needsInput: "Waiting for input"
+    case .working: "Running"
+    case .done: "Completed"
+    case .idle: "Idle"
+    case nil: "Notification"
     }
   }
 
   var body: some View {
-    glyph
-      .symbolRenderingMode(.monochrome)
-      .foregroundStyle(color)
-      .frame(width: 14)
-      .help(label)
-      .accessibilityLabel(label)
+    Group {
+      switch status {
+      case .needsInput:
+        badge("exclamationmark", light: Color(red: 0.73, green: 0.30, blue: 0), dark: .orange)
+      case .working:
+        badge("play.fill", light: Color(red: 0.04, green: 0.37, blue: 0.80), dark: .blue)
+      case .done:
+        badge("checkmark", light: Color(red: 0.02, green: 0.48, blue: 0.22), dark: .green)
+      case .idle: Text("○").foregroundStyle(.secondary).frame(width: 14)
+      case nil: Text("•").foregroundStyle(.secondary).frame(width: 14)
+      }
+    }
+    .fixedSize()
+    .help(label)
+    .accessibilityLabel(label)
+  }
+
+  private func badge(_ symbol: String, light: Color, dark: Color) -> some View {
+    Image(systemName: symbol)
+      .font(.system(size: 11, weight: .heavy))
+      .foregroundStyle(colorScheme == .dark ? Color.black : .white)
+      .frame(width: 17, height: 17)
+      .background(colorScheme == .dark ? dark : light, in: Circle())
   }
 }
 
