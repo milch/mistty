@@ -51,7 +51,16 @@ SESSIONS
 1 waiting · 1 running · 1 completed      ⌘J Switch   ⇧⌘J Review
 ```
 
-Use the compact mockup. Hide empty Attention. Use the emitting pane’s sanitized processTitle, falling back to the existing tab display title, with session and window context in help and accessibility text. Show ↗ for another window and a separate unread dot. Keep existing Sessions grouping, drag targets, tab names and selection. For tabs with multiple agents show one status by priority waiting, working, done, idle. Distinguish states with glyphs as well as color. The footer counts all agent panes globally, including reviewed completions. Hide it without tracked agents or pending notifications. Adapt to narrow windows by dropping hints first. Render actual configured shortcuts.
+Use the compact mockup. Hide empty Attention. Use the emitting pane’s sanitized processTitle, falling back to the existing tab display title, with session and window context in help and accessibility text. Show ↗ for another window and a separate unread dot. Keep existing Sessions grouping, drag targets, tab names and selection. For tabs with multiple agents show one status by priority waiting, working, done, idle. Distinguish states with glyphs as well as color. The sketch shows the optional bottom toolbar.
+
+Proposed default in config.toml
+
+```toml
+[ui]
+show_attention_toolbar = true
+```
+
+When enabled, show the toolbar only while there are tracked agents or pending notifications. It counts all agent panes globally, including reviewed completions. When disabled, remove it from the layout in every window and return the space to the terminal. Apply changes on config reload. Sidebar indicators, ⌘J, ⇧⌘J and CLI state remain available in either mode. Adapt to narrow windows by dropping hints first. Render actual configured shortcuts.
 
 Order rows oldest outstanding first using a monotonic sequence. The configurable next_attention action defaults to ⌘⇧J. Cycle in displayed order after the focused row, wrapping and skipping the current pane. If review removes the focused row, retain its sequence as a navigation cursor while focus stays there. Continue with the next higher sequence, wrapping at the end. With no row or cursor, start at the oldest. For A waiting, B done, C waiting, reviewing B from A must lead to C on the next press. If no other target exists, do nothing. Sidebar click, Review, banner click and picker selection share a focus operation. Resolve the live pane ID, hide any covering popup without terminating it, clear zoom if a different split is zoomed, select session and tab, raise or restore the owning window and focus the terminal. Ignore stale targets. Keep the current session in its window.
 
@@ -78,4 +87,4 @@ The isolated spike verified Claude 2.1.346 plugin coexistence with explicit sett
 
 ## Verification
 
-Use XCTest for transitions, independent siblings, overlapping reasons, order and wrap, stale events, moves, closures, restoration, filtering, response compatibility and config defaults. Test wrappers with fake executables, duplicate PATH entries, explicit overrides, disabled integrations, existing settings, missing dependencies and quoted arguments. Test both bundle variants. Manually verify macOS focus, zoom, minimized windows, banner dismissal, Dock counts, picker focus and keyboard-only operation. Exercise real permission, completion, resume, cancellation and exit flows for both harnesses in isolated profiles. Record unsupported events explicitly. Keep Git worktree grouping and restoration of conversations separate.
+Use XCTest for transitions, independent siblings, overlapping reasons, order and wrap, stale events, moves, closures, restoration, filtering, response compatibility and config defaults. Test wrappers with fake executables, duplicate PATH entries, explicit overrides, disabled integrations, existing settings, missing dependencies and quoted arguments. Verify toolbar config round trips, automatic hiding when empty, and disabling it during active work without losing keyboard navigation or reserving layout space. Test both bundle variants. Manually verify macOS focus, zoom, minimized windows, banner dismissal, Dock counts, picker focus and keyboard-only operation. Exercise real permission, completion, resume, cancellation and exit flows for both harnesses in isolated profiles. Record unsupported events explicitly. Keep Git worktree grouping and restoration of conversations separate.
