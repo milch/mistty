@@ -106,7 +106,7 @@ struct SidebarView: View {
     case .waiting: indicator = AgentStatusIndicator(.needsInput)
     case .completed: indicator = AgentStatusIndicator(.done)
     case .notification: indicator = AgentStatusIndicator(
-      glyph: "•", color: .secondary, label: "Notification")
+      glyph: Text("•"), color: .secondary, label: "Notification")
     }
     let isRemote = row.windowID != state.id
     let context = "\(row.title), \(indicator.label), session \(row.session), window \(row.windowID)"
@@ -137,11 +137,11 @@ struct SidebarView: View {
 }
 
 private struct AgentStatusIndicator: View {
-  let glyph: String
+  let glyph: Text
   let color: Color
   let label: String
 
-  init(glyph: String, color: Color, label: String) {
+  init(glyph: Text, color: Color, label: String) {
     self.glyph = glyph
     self.color = color
     self.label = label
@@ -149,15 +149,16 @@ private struct AgentStatusIndicator: View {
 
   init(_ status: AgentStatus) {
     switch status {
-    case .needsInput: self.init(glyph: "◉", color: .orange, label: "Waiting for input")
-    case .working: self.init(glyph: "●", color: .blue, label: "Running")
-    case .done: self.init(glyph: "✓", color: .green, label: "Completed")
-    case .idle: self.init(glyph: "○", color: .secondary, label: "Idle")
+    case .needsInput: self.init(glyph: Text("◉"), color: .orange, label: "Waiting for input")
+    case .working: self.init(glyph: Text("●"), color: .blue, label: "Running")
+    case .done: self.init(glyph: Text(Image(systemName: "checkmark.circle.fill")), color: .green, label: "Completed")
+    case .idle: self.init(glyph: Text("○"), color: .secondary, label: "Idle")
     }
   }
 
   var body: some View {
-    Text(glyph)
+    glyph
+      .symbolRenderingMode(.monochrome)
       .foregroundStyle(color)
       .frame(width: 14)
       .help(label)

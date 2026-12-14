@@ -74,7 +74,11 @@ struct AgentCommand: ParsableCommand {
 
             let input = FileHandle.standardInput.readDataToEndOfFile()
             guard let event = try? AgentHook.event(agent: agent, input: input),
-                  let sessionID = event.sessionID, !sessionID.isEmpty else { return }
+                  let sessionID = event.sessionID, !sessionID.isEmpty else {
+                AgentTrace.log(paneId, "hook ignored (nested, unknown, or invalid)")
+                return
+            }
+            AgentTrace.log(paneId, "agent=\(agent) hook=\(event.name) question=\(event.isQuestion)")
 
             var params: [String: Any] = [
                 "paneId": paneId, "instance": instance.uuidString,
@@ -88,7 +92,11 @@ struct AgentCommand: ParsableCommand {
             case .end:
                 method = "endAgent"
             }
-            _ = try? IPCClient().call(method, params)
+            do {
+                _ = try IPCClient().call(method, params)
+            } catch {
+                AgentTrace.log(paneId, "hook delivery failed method=\(method)")
+            }
         }
 
         private static func hasAncestor(_ launchPID: pid_t) -> Bool {

@@ -30,9 +30,25 @@ extension WindowsStore {
   func record(_ event: AttentionEvent, paneID: Int, viewed: Bool) {
     guard let (_, _, _, pane) = pane(byId: paneID) else { return }
 
+    #if DEBUG
+    let previousStatus = pane.attention.status
+    #endif
     let previousOrder = pane.attention.order
     attentionSequence += 1
     pane.attention.apply(event, viewed: viewed, sequence: attentionSequence)
+    #if DEBUG
+    let source: String
+    switch event {
+    case .agent: source = "agent"
+    case .osc: source = "notification"
+    case .review: source = "review"
+    case .exit: source = "exit"
+    }
+    AgentTrace.log(
+      paneID,
+      "source=\(source) status=\(previousStatus?.rawValue ?? "none")->\(pane.attention.status?.rawValue ?? "none") "
+        + "viewed=\(viewed) unread=\(pane.attention.unread) attention=\(pane.attention.needsAttention)")
+    #endif
     if case .review = event, let previousOrder, pane.attention.order == nil {
       attentionCursor = (paneID, previousOrder)
     }

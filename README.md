@@ -90,8 +90,14 @@ MISTTY_REAL_CODEX=/absolute/path/to/codex "$MISTTY_BIN_DIR/codex"
 
 `MISTTY_REAL_CLAUDE` and `MISTTY_REAL_CODEX` select an absolute path to the underlying executable for that invocation. The wrappers support local interactive launches and resumes. Headless commands such as `claude --print` and `codex exec`, remote connections, and nested agents run without automatic tracking.
 
-- Claude Code loads Mistty's bundled plugin alongside your settings and hooks. Permission waiting requires a recognized native or Homebrew installation at version 2.1.335 or later. Older versions and unrecognized executable paths skip permission waiting. `AskUserQuestion` is excluded from automatic waiting status.
+- Claude Code loads Mistty's bundled plugin alongside your settings and hooks. Waiting for permissions and multiple-choice questions requires a recognized native or Homebrew installation at version 2.1.335 or later. Older versions and unrecognized executable paths skip automatic waiting for both.
 - Codex receives Mistty's hooks as per-invocation configuration. Trusted hooks report session activity, turn completion, and waiting for tool approval. A `-c` or `--config` entry that defines an event takes precedence for that event. An override of `hooks.Interrupt`, `hooks.PostToolUse`, or `hooks.Stop` also disables Mistty’s automatic permission waiting for that launch. Review new or changed Mistty hooks in Codex's startup prompt or with `/hooks`. Codex remains usable if you skip or decline trust. If Codex uses a shared background server, launch it with `--no-daemon` for pane tracking. Mistty accepts reports from the process started in the pane.
+
+Development builds log hook decisions and pane status changes to the macOS unified log. To inspect the last ten minutes without collecting prompts, answers, or terminal text, run
+
+~~~sh
+/usr/bin/log show --last 10m --predicate 'subsystem == "com.mistty.app.dev" AND category == "Agent"'
+~~~
 
 ### Reporting and querying pane status
 

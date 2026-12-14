@@ -41,11 +41,25 @@ final class AgentHookTests: XCTestCase {
     XCTAssertEqual(try AgentHook.action(agent: "claude", input: interrupt), .status(.idle))
   }
 
+  func testClaudeQuestionWaitsUntilAnsweredOrCancelled() throws {
+    for (name, status) in [
+      ("PreToolUse", AgentStatus.working),
+      ("PermissionRequest", .needsInput),
+      ("PostToolUse", .working),
+      ("Interrupt", .idle),
+    ] {
+      let input = Data(#"{"hook_event_name":"\#(name)","tool_name":"AskUserQuestion","session_id":"root"}"#.utf8)
+      let event = try XCTUnwrap(AgentHook.event(agent: "claude", input: input))
+      XCTAssertEqual(event.action, .status(status), name)
+      XCTAssertEqual(event.sessionID, "root")
+    }
+  }
+
   func testClaudeIgnoresNestedUnknownAndUnverifiedEvents() throws {
     let events = [
       #"{"hook_event_name":"SubagentStart","agent_id":"nested"}"#,
       #"{"hook_event_name":"Stop","agent_id":"nested","session_id":"root"}"#,
-      #"{"hook_event_name":"PermissionRequest","tool_name":"AskUserQuestion"}"#,
+      #"{"hook_event_name":"PermissionRequest","tool_name":"AskUserQuestion","agent_id":"nested"}"#,
       #"{"hook_event_name":"Notification","notification_type":"permission_prompt"}"#,
       #"{"hook_event_name":"PermissionDenied"}"#,
       #"{"hook_event_name":"Unknown"}"#,

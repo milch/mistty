@@ -469,6 +469,7 @@ final class MisttyIPCService: Sendable {
       let launch = try self.require(
         pane.registerAgent(pid: pid, agent: agent, store: self.windowsStore),
         .invalidArgument, "Cannot register agent launch")
+      AgentTrace.log(identity.id, "agent registered")
       return ["generation": launch.generation.uuidString]
     }
   }
@@ -491,6 +492,7 @@ final class MisttyIPCService: Sendable {
       if sessionID != nil, current.agent == "claude", status == .needsInput,
         !current.launch.supportsClaudePermissionRecovery
       {
+        AgentTrace.log(identity.id, "waiting ignored (unsupported Claude executable or version)")
         return nil
       }
       store.record(.agent(current.agent, status), paneID: pane.id, viewed: store.viewedPaneID == pane.id)

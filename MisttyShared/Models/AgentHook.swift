@@ -11,7 +11,7 @@ public enum AgentHook {
   }
 
   public static func event(agent: String, input: Data) throws
-    -> (action: HookAction, sessionID: String?)?
+    -> (action: HookAction, sessionID: String?, name: String, isQuestion: Bool)?
   {
     guard agent == "claude" || agent == "codex" else { return nil }
     let input = try JSONDecoder().decode(HookInput.self, from: input)
@@ -28,7 +28,7 @@ public enum AgentHook {
     case "PostToolUseFailure" where agent == "claude":
       action = .status(input.isInterrupt == true ? .idle : .working)
     case "PermissionRequest":
-      guard input.toolName != "AskUserQuestion" else { return nil }
+      guard agent == "claude" || input.toolName != "AskUserQuestion" else { return nil }
       action = .status(.needsInput)
     case "Stop":
       action = .status(.done)
@@ -37,7 +37,7 @@ public enum AgentHook {
     default:
       return nil
     }
-    return (action, input.sessionID)
+    return (action, input.sessionID, input.name, input.toolName == "AskUserQuestion")
   }
 
   private struct HookInput: Decodable {
