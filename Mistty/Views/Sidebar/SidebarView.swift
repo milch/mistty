@@ -149,9 +149,12 @@ private struct AgentStatusIndicator: View {
 
   init(_ status: AgentStatus) {
     switch status {
-    case .needsInput: self.init(glyph: Text("◉"), color: .orange, label: "Waiting for input")
-    case .working: self.init(glyph: Text("●"), color: .blue, label: "Running")
-    case .done: self.init(glyph: Text(Image(systemName: "checkmark.circle.fill")), color: .green, label: "Completed")
+    case .needsInput:
+      self.init(glyph: Text(Image(systemName: "exclamationmark.circle.fill")), color: .orange, label: "Waiting for input")
+    case .working:
+      self.init(glyph: Text(Image(systemName: "play.circle.fill")), color: .blue, label: "Running")
+    case .done:
+      self.init(glyph: Text(Image(systemName: "checkmark.circle.fill")), color: .green, label: "Completed")
     case .idle: self.init(glyph: Text("○"), color: .secondary, label: "Idle")
     }
   }
