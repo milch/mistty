@@ -1,4 +1,5 @@
 import AppKit
+import Darwin
 import Foundation
 import MisttyShared
 
@@ -41,9 +42,11 @@ final class MisttyPane: Identifiable {
   var attention = PaneAttention()
 
   @ObservationIgnored
-  private(set) var agentLaunch: (launch: AgentLaunch, agent: String)?
+  private(set) var agentLaunch: (launch: AgentLaunch, agent: String, isManual: Bool)?
   @ObservationIgnored
   private var agentExitSource: (any DispatchSourceProcess)?
+  @ObservationIgnored
+  private var agentGroupTimer: (any DispatchSourceTimer)?
 
   /// Per-pane copy-mode state. Lives on the pane so each pane can keep its
   /// own scroll position / cursor / selection across focus switches: while
@@ -57,6 +60,10 @@ final class MisttyPane: Identifiable {
   /// started yet or has exited. Reads without forcing surface allocation.
   var foregroundPgid: pid_t {
     surfaceViewIfLoaded?.foregroundPgid ?? -1
+  }
+
+  func isForegroundGroup(_ pgid: pid_t) -> Bool {
+    pgid > 0 && foregroundPgid == pgid && (kill(-pgid, 0) == 0 || errno == EPERM)
   }
 
   var isRunningNeovim: Bool {
@@ -99,28 +106,66 @@ final class MisttyPane: Identifiable {
     identity = PaneIdentity(id: id, instance: UUID())
   }
 
-  func registerAgent(pid: pid_t, agent: String, store: WindowsStore) -> AgentLaunch? {
+  func registerAgent(
+    pid: pid_t, agent: String, store: WindowsStore,
+    manualGroupIsForeground: (@MainActor @Sendable () -> Bool)? = nil
+  ) -> AgentLaunch? {
     let launch = AgentLaunch(identity: identity, generation: UUID(), pid: pid)
-    guard launch.isAlive else { return nil }
+    guard launch.isAlive || manualGroupIsForeground?() == true else { return nil }
 
     let source = DispatchSource.makeProcessSource(identifier: launch.pid, eventMask: .exit, queue: .main)
-    source.setEventHandler { [weak store] in
+    source.setEventHandler { [weak self, weak store] in
       MainActor.assumeIsolated {
-        guard let store, let pane = store.pane(byId: launch.identity.id)?.pane else { return }
-        pane.endAgent(launch.identity, generation: launch.generation, store: store)
+        guard let self, let store else { return }
+        self.agentLeaderExited(launch, store: store, manualGroupIsForeground: manualGroupIsForeground)
       }
     }
     source.activate()
-    guard launch.isAlive else {
+
+    let leaderAlive = launch.isAlive
+    guard leaderAlive || manualGroupIsForeground?() == true else {
       source.cancel()
       return nil
     }
 
     cancelAgentLaunch()
-    agentLaunch = (launch, agent)
+    agentLaunch = (launch, agent, manualGroupIsForeground != nil)
     agentExitSource = source
     store.record(.exit, paneID: id, viewed: false)
-    return launch
+    if !leaderAlive {
+      agentLeaderExited(launch, store: store, manualGroupIsForeground: manualGroupIsForeground)
+    }
+    return agentLaunch?.launch
+  }
+
+  private func agentLeaderExited(
+    _ launch: AgentLaunch, store: WindowsStore,
+    manualGroupIsForeground: (@MainActor @Sendable () -> Bool)?
+  ) {
+    guard store.pane(byId: id)?.pane === self,
+      agentLaunch?.launch.accepts(launch.identity, generation: launch.generation) == true
+    else { return }
+    agentExitSource?.cancel()
+    agentExitSource = nil
+    guard let manualGroupIsForeground, manualGroupIsForeground() else {
+      endAgent(launch.identity, generation: launch.generation, store: store)
+      return
+    }
+    guard agentGroupTimer == nil else { return }
+
+    let timer = DispatchSource.makeTimerSource(queue: .main)
+    timer.schedule(deadline: .now() + .milliseconds(250), repeating: .milliseconds(250), leeway: .milliseconds(50))
+    timer.setEventHandler { [weak self, weak store] in
+      MainActor.assumeIsolated {
+        guard let self, let store, store.pane(byId: self.id)?.pane === self,
+          self.agentLaunch?.launch.accepts(launch.identity, generation: launch.generation) == true,
+          !manualGroupIsForeground()
+        else { return }
+        self.endAgent(launch.identity, generation: launch.generation, store: store)
+      }
+    }
+    agentGroupTimer = timer
+    timer.activate()
   }
 
   @discardableResult
@@ -134,6 +179,8 @@ final class MisttyPane: Identifiable {
   private func cancelAgentLaunch() {
     agentExitSource?.cancel()
     agentExitSource = nil
+    agentGroupTimer?.cancel()
+    agentGroupTimer = nil
     agentLaunch = nil
   }
 

@@ -73,6 +73,86 @@ final class AgentLaunchTests: XCTestCase {
     XCTAssertEqual(lateReport, .invalidArgument)
   }
 
+  func testManualLaunchSurvivesLeaderExitUntilGroupLeavesForeground() async throws {
+    let (store, pane, _) = fixture()
+    let leader = try sleepingProcess()
+    defer { stop(leader) }
+    var groupIsForeground = true
+    let firstCheck = XCTestExpectation(description: "check foreground group after leader exit")
+    var checkedGroup = false
+
+    let launch = try XCTUnwrap(pane.registerAgent(
+      pid: leader.processIdentifier, agent: "manual", store: store,
+      manualGroupIsForeground: {
+        if !checkedGroup {
+          checkedGroup = true
+          firstCheck.fulfill()
+        }
+        return groupIsForeground
+      }))
+    store.record(.agent("manual", .needsInput), paneID: pane.id, viewed: false)
+
+    stop(leader)
+    await fulfillment(of: [firstCheck], timeout: 2)
+    XCTAssertEqual(pane.agentLaunch?.launch.generation, launch.generation)
+    XCTAssertEqual(pane.attention.status, .needsInput)
+
+    groupIsForeground = false
+    let deadline = ContinuousClock.now + .seconds(2)
+    while pane.agentLaunch != nil, ContinuousClock.now < deadline {
+      try await Task.sleep(for: .milliseconds(10))
+    }
+    XCTAssertNil(pane.agentLaunch)
+    XCTAssertNil(pane.attention.status)
+  }
+
+  func testManualLaunchCanStartAfterLeaderExit() throws {
+    let (store, pane, _) = fixture()
+    let leader = try sleepingProcess()
+    stop(leader)
+    defer { pane.releaseResources() }
+
+    let launch = try XCTUnwrap(pane.registerAgent(
+      pid: leader.processIdentifier, agent: "manual", store: store,
+      manualGroupIsForeground: { true }))
+    XCTAssertFalse(launch.isAlive)
+    XCTAssertEqual(pane.agentLaunch?.launch.generation, launch.generation)
+  }
+
+  func testManualGroupWatchCancelsWhenLaunchIsReplaced() async throws {
+    let (store, pane, _) = fixture()
+    let leader = try sleepingProcess()
+    defer { stop(leader) }
+    let replacement = try sleepingProcess()
+    defer { stop(replacement) }
+    let firstCheck = XCTestExpectation(description: "check foreground group after leader exit")
+    let staleCheck = XCTestExpectation(description: "probe after replacement")
+    staleCheck.isInverted = true
+    var checkedGroup = false
+
+    _ = try XCTUnwrap(pane.registerAgent(
+      pid: leader.processIdentifier, agent: "manual", store: store,
+      manualGroupIsForeground: {
+        if checkedGroup {
+          staleCheck.fulfill()
+          return false
+        }
+        checkedGroup = true
+        firstCheck.fulfill()
+        return true
+      }))
+    stop(leader)
+    await fulfillment(of: [firstCheck], timeout: 2)
+
+    let launch = try XCTUnwrap(
+      pane.registerAgent(pid: replacement.processIdentifier, agent: "codex", store: store))
+    store.record(.agent("codex", .working), paneID: pane.id, viewed: false)
+    await fulfillment(of: [staleCheck], timeout: 0.6)
+
+    XCTAssertEqual(pane.agentLaunch?.launch.generation, launch.generation)
+    XCTAssertEqual(pane.attention.status, .working)
+  }
+
   func testMatchingEndAndRelease() async throws {
     let (store, pane, service) = fixture()
     let process = try sleepingProcess()

@@ -429,14 +429,15 @@ final class MisttyIPCService: Sendable {
         throw MisttyIPC.error(.invalidArgument, "Pane has no foreground job")
       }
 
-      let current = pane.agentLaunch.flatMap { $0.launch.isAlive ? $0 : nil }
-      if let current, current.agent != agent {
+      let current = pane.agentLaunch
+      if let current, !current.isManual, current.launch.isAlive {
         throw MisttyIPC.error(.invalidArgument, "Pane has a live registered agent")
       }
-      if current?.launch.pid != foregroundPgid {
-        _ = try self.require(
-          pane.registerAgent(pid: foregroundPgid, agent: agent, store: store),
-          .invalidArgument, "Cannot register pane foreground job")
+      if current?.isManual != true || current?.launch.pid != foregroundPgid {
+        let launch = pane.registerAgent(pid: foregroundPgid, agent: agent, store: store) { [weak pane] in
+          pane?.isForegroundGroup(foregroundPgid) == true
+        }
+        _ = try self.require(launch, .invalidArgument, "Cannot register pane foreground job")
       }
       store.record(.agent(agent, status), paneID: pane.id, viewed: store.viewedPaneID == pane.id)
       return nil
