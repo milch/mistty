@@ -414,20 +414,19 @@ final class MisttyIPCService: Sendable {
   }
 
   func registerAgent(
-    identity: PaneIdentity, generation: UUID, pid: pid_t, agent: String,
+    identity: PaneIdentity, pid: pid_t, agent: String,
     reply: @escaping (Data?, Error?) -> Void
   ) {
     onMain(reply) {
       let pane = try self.agentPane(identity)
-      let launch = AgentLaunch(identity: identity, generation: generation, pid: pid)
       let foregroundPgid = pane.foregroundPgid
       guard pid > 0, foregroundPgid > 0, getpgid(pid) == foregroundPgid else {
         throw MisttyIPC.error(.invalidArgument, "Agent PID is outside the pane's foreground job")
       }
-      guard pane.registerAgent(launch, agent: agent, store: self.windowsStore) else {
-        throw MisttyIPC.error(.invalidArgument, "Cannot register agent launch")
-      }
-      return nil
+      let launch = try self.require(
+        pane.registerAgent(pid: pid, agent: agent, store: self.windowsStore),
+        .invalidArgument, "Cannot register agent launch")
+      return ["generation": launch.generation.uuidString]
     }
   }
 

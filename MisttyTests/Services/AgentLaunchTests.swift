@@ -23,18 +23,17 @@ final class AgentLaunchTests: XCTestCase {
     let second = try sleepingProcess()
     defer { stop(second) }
 
-    let firstLaunch = AgentLaunch(
-      identity: pane.identity, generation: UUID(), pid: first.processIdentifier)
-    XCTAssertTrue(pane.registerAgent(firstLaunch, agent: "claude", store: store))
+    let firstLaunch = try XCTUnwrap(
+      pane.registerAgent(pid: first.processIdentifier, agent: "claude", store: store))
     XCTAssertNil(pane.attention.status)
     let firstReport = await request(
       "reportAgent", launch: firstLaunch, extra: ["status": "done"], service: service)
     XCTAssertNil(firstReport)
     XCTAssertEqual(pane.attention.status, .done)
 
-    let secondLaunch = AgentLaunch(
-      identity: pane.identity, generation: UUID(), pid: second.processIdentifier)
-    XCTAssertTrue(pane.registerAgent(secondLaunch, agent: "codex", store: store))
+    let secondLaunch = try XCTUnwrap(
+      pane.registerAgent(pid: second.processIdentifier, agent: "codex", store: store))
+    XCTAssertNotEqual(secondLaunch.generation, firstLaunch.generation)
     XCTAssertNil(pane.attention.status)
     XCTAssertEqual(pane.attention.notificationTitle, "Notice")
 
@@ -42,6 +41,15 @@ final class AgentLaunchTests: XCTestCase {
       "reportAgent", launch: secondLaunch, extra: ["status": "working"], service: service)
     XCTAssertNil(secondReport)
     XCTAssertEqual(pane.attention.agent, "codex")
+    let replay = await request(
+      "registerAgent", launch: firstLaunch,
+      extra: ["pid": first.processIdentifier, "agent": "claude"],
+      service: service, expectedMessage: "registerAgent does not accept generation")
+    XCTAssertEqual(replay, .invalidArgument)
+    XCTAssertEqual(pane.agentLaunch?.launch.generation, secondLaunch.generation)
+    let staleReport = await request(
+      "reportAgent", launch: firstLaunch, extra: ["status": "done"], service: service)
+    XCTAssertEqual(staleReport, .invalidArgument)
     stop(first)
     let staleEnd = await request("endAgent", launch: firstLaunch, service: service)
     XCTAssertEqual(staleEnd, .invalidArgument)
@@ -70,8 +78,8 @@ final class AgentLaunchTests: XCTestCase {
     let process = try sleepingProcess()
     defer { stop(process) }
 
-    let first = AgentLaunch(identity: pane.identity, generation: UUID(), pid: process.processIdentifier)
-    XCTAssertTrue(pane.registerAgent(first, agent: "codex", store: store))
+    let first = try XCTUnwrap(
+      pane.registerAgent(pid: process.processIdentifier, agent: "codex", store: store))
     let report = await request("reportAgent", launch: first, extra: ["status": "working"], service: service)
     XCTAssertNil(report)
     let end = await request("endAgent", launch: first, service: service)
@@ -79,8 +87,21 @@ final class AgentLaunchTests: XCTestCase {
     XCTAssertNil(pane.agentLaunch)
     XCTAssertNil(pane.attention.status)
 
-    let second = AgentLaunch(identity: pane.identity, generation: UUID(), pid: process.processIdentifier)
-    XCTAssertTrue(pane.registerAgent(second, agent: "codex", store: store))
+    let replay = await request(
+      "registerAgent", launch: first, extra: ["pid": process.processIdentifier, "agent": "codex"],
+      service: service, expectedMessage: "registerAgent does not accept generation")
+    XCTAssertEqual(replay, .invalidArgument)
+    XCTAssertNil(pane.agentLaunch)
+    let staleReport = await request(
+      "reportAgent", launch: first, extra: ["status": "working"], service: service)
+    XCTAssertEqual(staleReport, .invalidArgument)
+
+    let second = try XCTUnwrap(
+      pane.registerAgent(pid: process.processIdentifier, agent: "codex", store: store))
+    XCTAssertNotEqual(second.generation, first.generation)
+    let staleEnd = await request("endAgent", launch: first, service: service)
+    XCTAssertEqual(staleEnd, .invalidArgument)
+    XCTAssertEqual(pane.agentLaunch?.launch.generation, second.generation)
     pane.releaseResources()
     XCTAssertNil(pane.agentLaunch)
     let lateReport = await request("reportAgent", launch: second, extra: ["status": "done"], service: service)
@@ -91,8 +112,8 @@ final class AgentLaunchTests: XCTestCase {
     let (store, pane, service) = fixture()
     let process = try sleepingProcess()
     defer { stop(process) }
-    let launch = AgentLaunch(identity: pane.identity, generation: UUID(), pid: process.processIdentifier)
-    XCTAssertTrue(pane.registerAgent(launch, agent: "codex", store: store))
+    let launch = try XCTUnwrap(
+      pane.registerAgent(pid: process.processIdentifier, agent: "codex", store: store))
 
     for extra in [
       ["paneId": true, "status": "working"],
@@ -109,6 +130,19 @@ final class AgentLaunchTests: XCTestCase {
       XCTAssertNil(pane.attention.status)
     }
 
+    for method in ["reportAgent", "endAgent"] {
+      let error = await request(
+        method, launch: launch, extra: ["status": "working"], service: service,
+        includeGeneration: false, expectedMessage: "Expected agent launch generation")
+      XCTAssertEqual(error, .invalidArgument)
+    }
+
+    let nullGeneration = await request(
+      "registerAgent", launch: launch,
+      extra: ["pid": process.processIdentifier, "agent": "codex", "generation": NSNull()],
+      service: service, expectedMessage: "registerAgent does not accept generation")
+    XCTAssertEqual(nullGeneration, .invalidArgument)
+
     for extra in [
       ["pid": true, "agent": "codex"],
       ["pid": -1, "agent": "codex"],
@@ -116,7 +150,9 @@ final class AgentLaunchTests: XCTestCase {
       ["pid": process.processIdentifier, "agent": " "],
       ["pid": process.processIdentifier, "agent": 1],
     ] as [[String: Any]] {
-      let error = await request("registerAgent", launch: launch, extra: extra, service: service)
+      let error = await request(
+        "registerAgent", launch: launch, extra: extra, service: service, includeGeneration: false,
+        expectedMessage: "Expected a positive pid and agent name")
       XCTAssertEqual(error, .invalidArgument, "\(extra)")
       XCTAssertEqual(pane.agentLaunch?.launch.generation, launch.generation)
     }
@@ -145,13 +181,16 @@ final class AgentLaunchTests: XCTestCase {
   }
 
   private func request(
-    _ method: String, launch: AgentLaunch, extra: [String: Any] = [:], service: MisttyIPCService
+    _ method: String, launch: AgentLaunch, extra: [String: Any] = [:], service: MisttyIPCService,
+    includeGeneration: Bool = true, expectedMessage: String? = nil
   ) async -> MisttyIPC.ErrorCode? {
-    let params: [String: Any] = [
+    var params: [String: Any] = [
       "paneId": launch.identity.id,
       "instance": launch.identity.instance.uuidString,
-      "generation": launch.generation.uuidString,
     ]
+    if includeGeneration {
+      params["generation"] = launch.generation.uuidString
+    }
     return await withCheckedContinuation { continuation in
       IPCListener.dispatch(
         service: service, method: method, params: params.merging(extra) { _, extra in extra }
@@ -160,6 +199,9 @@ final class AgentLaunchTests: XCTestCase {
           let nsError = error as NSError
           XCTAssertEqual(nsError.domain, MisttyIPC.errorDomain)
           XCTAssertNil(data)
+          if let expectedMessage {
+            XCTAssertEqual(nsError.localizedDescription, expectedMessage)
+          }
           continuation.resume(returning: MisttyIPC.ErrorCode(rawValue: nsError.code))
         } else {
           XCTAssertEqual(data, Data("{}".utf8))

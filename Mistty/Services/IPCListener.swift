@@ -312,15 +312,18 @@ final class IPCListener {
       }
 
       guard let paneId = integer("paneId"), paneId > 0,
-        let instance = str("instance").flatMap(UUID.init(uuidString:)),
-        let generation = str("generation").flatMap(UUID.init(uuidString:))
+        let instance = str("instance").flatMap(UUID.init(uuidString:))
       else {
-        reply(nil, MisttyIPC.error(.invalidArgument, "Expected paneId, instance and generation"))
+        reply(nil, MisttyIPC.error(.invalidArgument, "Expected paneId and instance"))
         return
       }
       let identity = PaneIdentity(id: paneId, instance: instance)
 
       if method == "registerAgent" {
+        guard params["generation"] == nil else {
+          reply(nil, MisttyIPC.error(.invalidArgument, "registerAgent does not accept generation"))
+          return
+        }
         guard let pid = integer("pid").flatMap(pid_t.init(exactly:)), pid > 0,
           let agent = str("agent")?.trimmingCharacters(in: .whitespacesAndNewlines),
           !agent.isEmpty
@@ -328,9 +331,15 @@ final class IPCListener {
           reply(nil, MisttyIPC.error(.invalidArgument, "Expected a positive pid and agent name"))
           return
         }
-        service.registerAgent(
-          identity: identity, generation: generation, pid: pid, agent: agent, reply: reply)
-      } else if method == "reportAgent" {
+        service.registerAgent(identity: identity, pid: pid, agent: agent, reply: reply)
+        return
+      }
+
+      guard let generation = str("generation").flatMap(UUID.init(uuidString:)) else {
+        reply(nil, MisttyIPC.error(.invalidArgument, "Expected agent launch generation"))
+        return
+      }
+      if method == "reportAgent" {
         guard let status = str("status").flatMap(AgentStatus.init(rawValue:)) else {
           reply(nil, MisttyIPC.error(.invalidArgument, "Invalid agent status"))
           return

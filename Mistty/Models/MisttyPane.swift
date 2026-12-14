@@ -99,11 +99,9 @@ final class MisttyPane: Identifiable {
     identity = PaneIdentity(id: id, instance: UUID())
   }
 
-  func registerAgent(_ launch: AgentLaunch, agent: String, store: WindowsStore) -> Bool {
-    guard launch.identity == identity, launch.isAlive else { return false }
-    if let current = agentLaunch, current.launch.generation == launch.generation {
-      return current.launch.pid == launch.pid && current.launch.isAlive && current.agent == agent
-    }
+  func registerAgent(pid: pid_t, agent: String, store: WindowsStore) -> AgentLaunch? {
+    let launch = AgentLaunch(identity: identity, generation: UUID(), pid: pid)
+    guard launch.isAlive else { return nil }
 
     let source = DispatchSource.makeProcessSource(identifier: launch.pid, eventMask: .exit, queue: .main)
     source.setEventHandler { [weak store] in
@@ -115,14 +113,14 @@ final class MisttyPane: Identifiable {
     source.activate()
     guard launch.isAlive else {
       source.cancel()
-      return false
+      return nil
     }
 
     cancelAgentLaunch()
     agentLaunch = (launch, agent)
     agentExitSource = source
     store.record(.exit, paneID: id, viewed: false)
-    return true
+    return launch
   }
 
   @discardableResult
