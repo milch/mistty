@@ -35,6 +35,24 @@ final class SidebarTabDropTracker {
 /// no drag is in progress to read it.
 @MainActor private var sidebarDragSourceSessionID: Int? = nil
 
+private enum SidebarRowID: Hashable {
+  case attention(Int)
+  case session(Int)
+  case tab(Int)
+}
+
+private extension AttentionRow {
+  var sidebarID: SidebarRowID { .attention(id) }
+}
+
+private extension MisttySession {
+  var sidebarID: SidebarRowID { .session(id) }
+}
+
+private extension MisttyTab {
+  var sidebarID: SidebarRowID { .tab(id) }
+}
+
 struct SidebarView: View {
   @Bindable var state: WindowState
   var windowsStore: WindowsStore
@@ -50,7 +68,7 @@ struct SidebarView: View {
     List {
       if !attention.isEmpty {
         Section {
-          ForEach(attention) { row in
+          ForEach(attention, id: \.sidebarID) { row in
             attentionButton(row)
           }
         } header: {
@@ -67,7 +85,7 @@ struct SidebarView: View {
         .font(.caption.weight(.semibold))
         .foregroundStyle(.secondary)
         .accessibilityAddTraits(.isHeader)
-      ForEach(state.sessions) { session in
+      ForEach(state.sessions, id: \.sidebarID) { session in
         SessionRowView(session: session, state: state, tabBarVisible: tabBarVisible)
       }
       .onMove { source, destination in
@@ -186,7 +204,7 @@ struct SessionRowView: View {
 
   var body: some View {
     DisclosureGroup(isExpanded: $isExpanded) {
-      ForEach(session.tabs) { tab in
+      ForEach(session.tabs, id: \.sidebarID) { tab in
         let isActiveTab = isActive && session.activeTab?.id == tab.id
         SidebarTabRow(
           session: session,
