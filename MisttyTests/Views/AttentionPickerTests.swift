@@ -29,6 +29,38 @@ final class AttentionPickerTests: XCTestCase {
     XCTAssertFalse(vm.didConfirmSelection)
   }
 
+  func testLoadingDirectoriesPreservesKeyboardSelection() async {
+    let store = WindowsStore()
+    let window = store.createWindow()
+    let (started, signalStarted) = AsyncStream<Void>.makeStream()
+    var finishLoad: CheckedContinuation<[URL], Never>?
+    let vm = SessionManagerViewModel(
+      state: window, windowsStore: store,
+      recentDirectories: {
+        await withCheckedContinuation { continuation in
+          finishLoad = continuation
+          signalStarted.yield(())
+          signalStarted.finish()
+        }
+      },
+      sshHosts: { [] })
+    let load = Task { await vm.load() }
+    var startedIterator = started.makeAsyncIterator()
+    _ = await startedIterator.next()
+
+    vm.refreshAttention([
+      row(id: 1, title: "Fix setup", reason: .waiting),
+      row(id: 2, title: "Fix restoration", reason: .waiting),
+    ])
+    vm.updateQuery("is:waiting")
+    vm.moveDown()
+    XCTAssertEqual(vm.filteredItems[vm.selectedIndex].id, "attention-2")
+
+    finishLoad?.resume(returning: [URL(fileURLWithPath: "/tmp/project")])
+    await load.value
+    XCTAssertEqual(vm.filteredItems[vm.selectedIndex].id, "attention-2")
+  }
+
   func testSearchFieldsAndDefaultSelection() async {
     let store = WindowsStore()
     let window = store.createWindow()
@@ -37,11 +69,11 @@ final class AttentionPickerTests: XCTestCase {
     window.createSession(name: "Current session", directory: directory)
     let vm = SessionManagerViewModel(
       state: window, windowsStore: store, recentDirectories: { [] }, sshHosts: { [] })
-    await vm.load()
     vm.refreshAttention([
       row(id: 1, title: "Fix setup", reason: .notification, summary: "Cleanup needed"),
       row(id: 2, title: "Fix", reason: .waiting, summary: "Cleanup needed"),
     ])
+    await vm.load()
 
     XCTAssertEqual(vm.filteredItems.map(\.id), ["attention-1", "attention-2", "session-\(session.id)"])
     XCTAssertEqual(vm.filteredItems[vm.selectedIndex].id, "session-\(session.id)")

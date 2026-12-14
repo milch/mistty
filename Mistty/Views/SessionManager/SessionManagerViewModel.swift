@@ -135,6 +135,7 @@ final class SessionManagerViewModel {
 
   var filteredItems: [SessionManagerItem] = []
   var selectedIndex = 0
+  private var movedSelection = false
   private(set) var didConfirmSelection = false
   private(set) var didConfirmAttentionSelection = false
   var matchResults: [String: ItemMatchResult] = [:]
@@ -191,17 +192,25 @@ final class SessionManagerViewModel {
     // Precompute prepared targets — the per-item lowercase/byte/histogram
     // work that previously ran on every keystroke now happens once.
     allPreparedTargets = allItems.map(prepareTargets)
-    applyFilter()
+    if movedSelection {
+      applyFilterPreservingSelection()
+    } else {
+      applyFilter()
+    }
   }
 
   func refreshAttention(_ rows: [AttentionRow]) {
-    let previousIndex = selectedIndex
-    let selectedID = filteredItems.indices.contains(previousIndex)
-      ? filteredItems[previousIndex].id : nil
     attentionTargets = rows.map { row in
       let item = SessionManagerItem.attention(row)
       return (item, prepareTargets(item))
     }
+    applyFilterPreservingSelection()
+  }
+
+  private func applyFilterPreservingSelection() {
+    let previousIndex = selectedIndex
+    let selectedID = filteredItems.indices.contains(previousIndex)
+      ? filteredItems[previousIndex].id : nil
     applyFilter()
     if let selectedID {
       selectedIndex = filteredItems.firstIndex { $0.id == selectedID }
@@ -220,6 +229,7 @@ final class SessionManagerViewModel {
 
   func updateQuery(_ newQuery: String) {
     query = newQuery
+    movedSelection = false
     applyFilter()
   }
 
@@ -374,8 +384,17 @@ final class SessionManagerViewModel {
     }
   }
 
-  func moveUp() { selectedIndex = max(0, selectedIndex - 1) }
-  func moveDown() { selectedIndex = min(max(0, filteredItems.count - 1), selectedIndex + 1) }
+  func moveUp() { moveSelection(to: max(0, selectedIndex - 1)) }
+
+  func moveDown() {
+    moveSelection(to: min(max(0, filteredItems.count - 1), selectedIndex + 1))
+  }
+
+  private func moveSelection(to index: Int) {
+    guard index != selectedIndex else { return }
+    movedSelection = true
+    selectedIndex = index
+  }
 
   func completionValue() -> String? {
     guard filteredItems.indices.contains(selectedIndex) else { return nil }
