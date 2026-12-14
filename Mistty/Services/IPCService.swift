@@ -1,4 +1,5 @@
 import AppKit
+import Darwin
 import Foundation
 import GhosttyKit
 import MisttyShared
@@ -397,6 +398,65 @@ final class MisttyIPCService: Sendable {
           startRow: 0, startCol: 0, endRow: rows - 1, endCol: cols - 1),
         .operationFailed, "Failed to read text from surface")
       return GetTextResponse(text: content)
+    }
+  }
+
+  // MARK: - Agents
+
+  @MainActor
+  private func agentPane(_ identity: PaneIdentity) throws -> MisttyPane {
+    let pane = try require(
+      windowsStore.pane(byId: identity.id)?.pane, .entityNotFound, "Pane \(identity.id) not found")
+    guard pane.identity == identity else {
+      throw MisttyIPC.error(.invalidArgument, "Pane instance is stale")
+    }
+    return pane
+  }
+
+  func registerAgent(
+    identity: PaneIdentity, generation: UUID, pid: pid_t, agent: String,
+    reply: @escaping (Data?, Error?) -> Void
+  ) {
+    onMain(reply) {
+      let pane = try self.agentPane(identity)
+      let launch = AgentLaunch(identity: identity, generation: generation, pid: pid)
+      let foregroundPgid = pane.foregroundPgid
+      guard pid > 0, foregroundPgid > 0, getpgid(pid) == foregroundPgid else {
+        throw MisttyIPC.error(.invalidArgument, "Agent PID is outside the pane's foreground job")
+      }
+      guard pane.registerAgent(launch, agent: agent, store: self.windowsStore) else {
+        throw MisttyIPC.error(.invalidArgument, "Cannot register agent launch")
+      }
+      return nil
+    }
+  }
+
+  func reportAgent(
+    identity: PaneIdentity, generation: UUID, status: AgentStatus,
+    reply: @escaping (Data?, Error?) -> Void
+  ) {
+    onMain(reply) {
+      let pane = try self.agentPane(identity)
+      let store = self.windowsStore
+      guard let current = pane.agentLaunch, current.launch.accepts(identity, generation: generation) else {
+        throw MisttyIPC.error(.invalidArgument, "Agent launch is stale")
+      }
+      guard current.launch.isAlive else {
+        pane.endAgent(identity, generation: generation, store: store)
+        throw MisttyIPC.error(.invalidArgument, "Agent launch has exited")
+      }
+      store.record(.agent(current.agent, status), paneID: pane.id, viewed: store.viewedPaneID == pane.id)
+      return nil
+    }
+  }
+
+  func endAgent(identity: PaneIdentity, generation: UUID, reply: @escaping (Data?, Error?) -> Void) {
+    onMain(reply) {
+      let pane = try self.agentPane(identity)
+      guard pane.endAgent(identity, generation: generation, store: self.windowsStore) else {
+        throw MisttyIPC.error(.invalidArgument, "Agent launch is stale")
+      }
+      return nil
     }
   }
 

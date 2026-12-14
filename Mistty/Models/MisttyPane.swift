@@ -1,10 +1,12 @@
 import AppKit
 import Foundation
+import MisttyShared
 
 @Observable
 @MainActor
 final class MisttyPane: Identifiable {
   let id: Int
+  let identity: PaneIdentity
   /// Directory passed to ghostty at surface creation. Doesn't track `cd`s.
   var directory: URL?
   /// Live CWD reported via OSC 7 / ghostty's `GHOSTTY_ACTION_PWD`. `nil` until
@@ -37,6 +39,11 @@ final class MisttyPane: Identifiable {
 
   var processTitle: String?
   var attention = PaneAttention()
+
+  @ObservationIgnored
+  private(set) var agentLaunch: (launch: AgentLaunch, agent: String)?
+  @ObservationIgnored
+  private var agentExitSource: (any DispatchSourceProcess)?
 
   /// Per-pane copy-mode state. Lives on the pane so each pane can keep its
   /// own scroll position / cursor / selection across focus switches: while
@@ -89,6 +96,47 @@ final class MisttyPane: Identifiable {
 
   init(id: Int) {
     self.id = id
+    identity = PaneIdentity(id: id, instance: UUID())
+  }
+
+  func registerAgent(_ launch: AgentLaunch, agent: String, store: WindowsStore) -> Bool {
+    guard launch.identity == identity, launch.isAlive else { return false }
+    if let current = agentLaunch, current.launch.generation == launch.generation {
+      return current.launch.pid == launch.pid && current.launch.isAlive && current.agent == agent
+    }
+
+    let source = DispatchSource.makeProcessSource(identifier: launch.pid, eventMask: .exit, queue: .main)
+    source.setEventHandler { [weak store] in
+      MainActor.assumeIsolated {
+        guard let store, let pane = store.pane(byId: launch.identity.id)?.pane else { return }
+        pane.endAgent(launch.identity, generation: launch.generation, store: store)
+      }
+    }
+    source.activate()
+    guard launch.isAlive else {
+      source.cancel()
+      return false
+    }
+
+    cancelAgentLaunch()
+    agentLaunch = (launch, agent)
+    agentExitSource = source
+    store.record(.exit, paneID: id, viewed: false)
+    return true
+  }
+
+  @discardableResult
+  func endAgent(_ identity: PaneIdentity, generation: UUID, store: WindowsStore) -> Bool {
+    guard agentLaunch?.launch.accepts(identity, generation: generation) == true else { return false }
+    cancelAgentLaunch()
+    store.record(.exit, paneID: id, viewed: false)
+    return true
+  }
+
+  private func cancelAgentLaunch() {
+    agentExitSource?.cancel()
+    agentExitSource = nil
+    agentLaunch = nil
   }
 
   /// Backing storage. `nil` until something reads `surfaceView` for the
@@ -112,6 +160,7 @@ final class MisttyPane: Identifiable {
     let spawnDirectory = currentWorkingDirectory ?? directory
     let view = TerminalSurfaceView(
       frame: .zero,
+      paneIdentity: identity,
       workingDirectory: spawnDirectory,
       command: useCommandField ? command : nil,
       initialInput: useCommandField ? nil : command,
@@ -134,6 +183,8 @@ final class MisttyPane: Identifiable {
   /// this `MisttyPane` instance alive — the 17-day-old `~9GB` scenario
   /// was driven by those resources accumulating after every close.
   func releaseResources() {
+    cancelAgentLaunch()
+    attention.apply(.exit, viewed: false, sequence: 0)
     _surfaceView?.tearDownSurface()
     _surfaceView = nil
   }

@@ -125,6 +125,7 @@ final class TerminalSurfaceView: NSView {
 
   init(
     frame: NSRect,
+    paneIdentity: PaneIdentity,
     workingDirectory: URL? = nil,
     command: String? = nil,
     initialInput: String? = nil,
@@ -245,15 +246,32 @@ final class TerminalSurfaceView: NSView {
     // Expose this Mistty instance's CLI socket to every spawned shell so
     // `mistty-cli` from inside a pane always talks back to this app, even
     // when both dev and release builds are running concurrently.
-    let socketPath = MisttyIPC.serverSocketPath
-    socketPath.withCString { valPtr in
-      MisttyIPC.socketPathEnvVar.withCString { keyPtr in
-        var envVar = ghostty_env_var_s(key: keyPtr, value: valPtr)
-        withUnsafeMutablePointer(to: &envVar) { envPtr in
-          cfg.env_vars = envPtr
-          cfg.env_var_count = 1
-          createSurface(&cfg)
-        }
+    var environment = [
+      (MisttyIPC.socketPathEnvVar, MisttyIPC.serverSocketPath),
+      ("MISTTY_PANE_ID", String(paneIdentity.id)),
+      ("MISTTY_PANE_INSTANCE", paneIdentity.instance.uuidString),
+    ]
+    if let resources = Bundle.main.resourceURL {
+      environment.append(("MISTTY_BIN_DIR", resources.appendingPathComponent("bin").path))
+    }
+
+    var strings: [CChar] = []
+    let offsets = environment.map { key, value in
+      let keyOffset = strings.count
+      strings.append(contentsOf: key.utf8CString)
+      let valueOffset = strings.count
+      strings.append(contentsOf: value.utf8CString)
+      return (key: keyOffset, value: valueOffset)
+    }
+    strings.withUnsafeBufferPointer { buffer in
+      guard let start = buffer.baseAddress else { return }
+      var envVars = offsets.map {
+        ghostty_env_var_s(key: start.advanced(by: $0.key), value: start.advanced(by: $0.value))
+      }
+      envVars.withUnsafeMutableBufferPointer { vars in
+        cfg.env_vars = vars.baseAddress
+        cfg.env_var_count = vars.count
+        createSurface(&cfg)
       }
     }
 

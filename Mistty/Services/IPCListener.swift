@@ -1,3 +1,4 @@
+import CoreFoundation
 import Darwin
 import Foundation
 import MisttyShared
@@ -300,6 +301,44 @@ final class IPCListener {
       service.getText(paneId: int("paneId"), reply: reply)
     case "activePane":
       service.activePane(reply: reply)
+
+    // Agents
+    case "registerAgent", "reportAgent", "endAgent":
+      func integer(_ key: String) -> Int? {
+        guard let value = params[key] as? NSNumber,
+          CFGetTypeID(value) != CFBooleanGetTypeID()
+        else { return nil }
+        return value as? Int
+      }
+
+      guard let paneId = integer("paneId"), paneId > 0,
+        let instance = str("instance").flatMap(UUID.init(uuidString:)),
+        let generation = str("generation").flatMap(UUID.init(uuidString:))
+      else {
+        reply(nil, MisttyIPC.error(.invalidArgument, "Expected paneId, instance and generation"))
+        return
+      }
+      let identity = PaneIdentity(id: paneId, instance: instance)
+
+      if method == "registerAgent" {
+        guard let pid = integer("pid").flatMap(pid_t.init(exactly:)), pid > 0,
+          let agent = str("agent")?.trimmingCharacters(in: .whitespacesAndNewlines),
+          !agent.isEmpty
+        else {
+          reply(nil, MisttyIPC.error(.invalidArgument, "Expected a positive pid and agent name"))
+          return
+        }
+        service.registerAgent(
+          identity: identity, generation: generation, pid: pid, agent: agent, reply: reply)
+      } else if method == "reportAgent" {
+        guard let status = str("status").flatMap(AgentStatus.init(rawValue:)) else {
+          reply(nil, MisttyIPC.error(.invalidArgument, "Invalid agent status"))
+          return
+        }
+        service.reportAgent(identity: identity, generation: generation, status: status, reply: reply)
+      } else {
+        service.endAgent(identity: identity, generation: generation, reply: reply)
+      }
 
     // Windows
     case "createWindow":
