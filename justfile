@@ -206,15 +206,27 @@ _copy-integrations app:
     if [ -f "$zshenv" ]; then
       cat > "$zshenv.new" <<'EOF'
     if [[ -n "${MISTTY_SHIM_PATH-}" ]]; then
-      () {
-        local shim
-        local -a missing
-        for shim in "${(@s.:.)MISTTY_SHIM_PATH}"; do
-          (( ${path[(Ie)$shim]} )) || missing+=("$shim")
+      __mistty_restore_shim_path() {
+        emulate -L zsh
+        local directory
+        local -a shims remaining
+        shims=("${(@s.:.)MISTTY_SHIM_PATH}")
+        for directory in "${path[@]}"; do
+          (( ${shims[(Ie)$directory]} )) || remaining+=("$directory")
         done
-        path=("${missing[@]}" "${path[@]}")
+        path=("${shims[@]}" "${remaining[@]}")
+        unset MISTTY_SHIM_PATH
+        if [[ -o interactive ]]; then
+          add-zsh-hook -d precmd __mistty_restore_shim_path
+        fi
+        unfunction __mistty_restore_shim_path
       }
-      unset MISTTY_SHIM_PATH
+      if [[ -o interactive ]]; then
+        autoload -Uz add-zsh-hook
+        add-zsh-hook precmd __mistty_restore_shim_path
+      else
+        __mistty_restore_shim_path
+      fi
     fi
     EOF
       cat "$zshenv" >> "$zshenv.new"
@@ -224,13 +236,14 @@ _copy-integrations app:
       cat > "$fishconf.new" <<'EOF'
     if status is-interactive; and test -n "$MISTTY_SHIM_PATH"; and not functions -q __mistty_restore_shim_path
       function __mistty_restore_shim_path --on-event fish_prompt
-        set -l missing
-        for shim in (string split : -- "$MISTTY_SHIM_PATH")
-          if not contains -- "$shim" $PATH
-            set -a missing "$shim"
+        set -l shims (string split : -- "$MISTTY_SHIM_PATH")
+        set -l remaining
+        for directory in $PATH
+          if not contains -- "$directory" $shims
+            set -a remaining "$directory"
           end
         end
-        set -gx PATH $missing $PATH
+        set -gx PATH $shims $remaining
         set -eg MISTTY_SHIM_PATH
         functions -e __mistty_restore_shim_path
       end
