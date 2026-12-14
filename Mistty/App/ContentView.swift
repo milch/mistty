@@ -255,7 +255,9 @@ struct ContentView: View {
         } else {
           removeKeyMonitor()
           let confirmedSelection = sessionManagerVM?.didConfirmSelection == true
+          let jumpingToAttention = sessionManagerVM?.didConfirmAttentionSelection == true
           sessionManagerVM = nil
+          guard !jumpingToAttention else { return }
           // The session manager's NSTextField holds first responder while
           // open; without an explicit hand-back AppKit leaves the text
           // field as first responder even after SwiftUI tears the overlay
@@ -800,8 +802,9 @@ struct ContentView: View {
         showingSessionManager = false
         return nil
       case 36:  // Return
-        vm.confirmSelection(modifierFlags: event.modifierFlags)
-        showingSessionManager = false
+        vm.confirmSelection(modifierFlags: event.modifierFlags) {
+          showingSessionManager = false
+        }
         return nil
       case 126:  // Up arrow
         vm.moveUp()

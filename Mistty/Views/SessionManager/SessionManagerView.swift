@@ -50,6 +50,14 @@ struct SessionManagerView: View {
         ScrollView {
           LazyVStack(alignment: .leading, spacing: 0) {
             ForEach(Array(vm.filteredItems.enumerated()), id: \.element.id) { index, item in
+              if index == 0 && item.isAttention {
+                Text("Attention")
+                  .font(.caption.weight(.semibold))
+                  .foregroundStyle(.secondary)
+                  .padding(.horizontal, 14)
+                  .padding(.vertical, 6)
+                  .accessibilityAddTraits(.isHeader)
+              }
               HStack(spacing: 8) {
                 Image(systemName: item.symbolName)
                   .font(.system(size: 13))
@@ -81,10 +89,10 @@ struct SessionManagerView: View {
               .id(index)
               .contentShape(Rectangle())
               .onTapGesture {
-                vm.selectedIndex = index
                 let flags = NSApp.currentEvent?.modifierFlags ?? []
-                vm.confirmSelection(modifierFlags: flags)
-                isPresented = false
+                vm.confirmSelection(itemID: item.id, modifierFlags: flags) {
+                  isPresented = false
+                }
               }
             }
           }
@@ -99,6 +107,9 @@ struct SessionManagerView: View {
     .frame(width: 560)
     .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 12))
     .shadow(color: .black.opacity(0.3), radius: 20)
+    .onChange(of: vm.windowsStore.attentionRows, initial: true) { _, rows in
+      vm.refreshAttention(rows)
+    }
     .task { await vm.load() }
   }
 }

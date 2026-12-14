@@ -9,6 +9,7 @@ struct ItemMatchResult {
 
 @MainActor
 enum SessionManagerItem {
+  case attention(AttentionRow)
   case runningSession(MisttySession)
   case directory(URL)
   case sshHost(SSHHost)
@@ -16,6 +17,7 @@ enum SessionManagerItem {
 
   var id: String {
     switch self {
+    case .attention(let row): return "attention-\(row.id)"
     case .runningSession(let s): return "session-\(s.id)"
     case .directory(let u): return "dir-\(u.path)"
     case .sshHost(let h): return "ssh-\(h.alias)"
@@ -25,6 +27,7 @@ enum SessionManagerItem {
 
   var displayName: String {
     switch self {
+    case .attention(let row): return row.title
     case .runningSession(let s): return s.sidebarLabel
     case .directory(let u): return u.lastPathComponent
     case .sshHost(let h): return h.alias
@@ -46,6 +49,8 @@ enum SessionManagerItem {
 
   var subtitle: String? {
     switch self {
+    case .attention(let row):
+      return [row.session, row.agent, row.summary].compactMap { $0 }.joined(separator: " · ")
     case .runningSession(let s): return s.directory.path
     case .directory(let u): return u.path
     case .sshHost(let h): return h.hostname
@@ -62,17 +67,28 @@ enum SessionManagerItem {
     case .runningSession(let s): return "session:\(s.name)"
     case .directory(let u): return "dir:\(u.path)"
     case .sshHost(let h): return "ssh:\(h.alias)"
-    case .newSession: return nil
+    case .attention, .newSession: return nil
     }
   }
 
   var symbolName: String {
     switch self {
+    case .attention(let row):
+      switch row.reason {
+      case .waiting: return "pause.circle"
+      case .completed: return "checkmark.circle"
+      case .notification: return "bell"
+      }
     case .runningSession: return "terminal.fill"
     case .directory: return "folder"
     case .sshHost: return "network"
     case .newSession: return "plus.circle"
     }
+  }
+
+  var isAttention: Bool {
+    if case .attention = self { return true }
+    return false
   }
 
   var isRunningSession: Bool {
@@ -102,6 +118,7 @@ final class SessionManagerViewModel {
 
   var query = ""
   private var allItems: [SessionManagerItem] = []
+  private var attentionTargets: [(item: SessionManagerItem, prepared: PreparedTargets)] = []
   /// Parallel to `allItems`: prepared targets for the fuzzy matcher. Built
   /// once when items load and reused across every keystroke — without
   /// this, each filter pass re-walked every item's display+subtitle
@@ -119,6 +136,7 @@ final class SessionManagerViewModel {
   var filteredItems: [SessionManagerItem] = []
   var selectedIndex = 0
   private(set) var didConfirmSelection = false
+  private(set) var didConfirmAttentionSelection = false
   var matchResults: [String: ItemMatchResult] = [:]
 
   let state: WindowState
@@ -172,15 +190,32 @@ final class SessionManagerViewModel {
     }
     // Precompute prepared targets — the per-item lowercase/byte/histogram
     // work that previously ran on every keystroke now happens once.
-    allPreparedTargets = allItems.map { item in
-      let fields = matchableFields(for: item)
-      return PreparedTargets(
-        display: FuzzyMatcher.prepare(target: fields.rawName),
-        subtitle: fields.subtitle.flatMap { FuzzyMatcher.prepare(target: $0) },
-        prefixLen: fields.prefixLen
-      )
+    allPreparedTargets = allItems.map(prepareTargets)
+    applyFilter()
+  }
+
+  func refreshAttention(_ rows: [AttentionRow]) {
+    let previousIndex = selectedIndex
+    let selectedID = filteredItems.indices.contains(previousIndex)
+      ? filteredItems[previousIndex].id : nil
+    attentionTargets = rows.map { row in
+      let item = SessionManagerItem.attention(row)
+      return (item, prepareTargets(item))
     }
     applyFilter()
+    if let selectedID {
+      selectedIndex = filteredItems.firstIndex { $0.id == selectedID }
+        ?? min(previousIndex, max(0, filteredItems.count - 1))
+    }
+  }
+
+  private func prepareTargets(_ item: SessionManagerItem) -> PreparedTargets {
+    let fields = matchableFields(for: item)
+    return PreparedTargets(
+      display: FuzzyMatcher.prepare(target: fields.rawName),
+      subtitle: fields.subtitle.flatMap { FuzzyMatcher.prepare(target: $0) },
+      prefixLen: fields.prefixLen
+    )
   }
 
   func updateQuery(_ newQuery: String) {
@@ -199,6 +234,8 @@ final class SessionManagerViewModel {
       return (u.lastPathComponent, u.path, 0)
     case .sshHost(let h):
       return (h.alias, h.hostname, 0)
+    case .attention:
+      return (item.displayName, item.subtitle, 0)
     case .newSession:
       return ("", nil, 0)
     }
@@ -207,30 +244,42 @@ final class SessionManagerViewModel {
   private func applyFilter() {
     matchResults = [:]
 
-    let tokens = query.split(separator: " ").map(String.init)
-
+    let tokens = query.split(whereSeparator: \.isWhitespace)
+    let waitingOnly = tokens.first?.lowercased() == "is:waiting"
     if tokens.isEmpty {
-      filteredItems = allItems
-      selectedIndex = 0
+      filteredItems = attentionTargets.map(\.item) + allItems
+      selectedIndex = allItems.isEmpty ? 0 : attentionTargets.count
       return
     }
 
+    let searchTokens = waitingOnly ? tokens.dropFirst() : tokens[...]
     let isSSHQuery = tokens.first?.lowercased() == "ssh"
 
     // Prepare once per token — without this, every (item, field) call would
     // re-lowercase + re-arrayify the same token strings (4k+ wasted ops on
     // a 1k-item filter pass).
-    let preparedTokens = tokens.compactMap { FuzzyMatcher.prepare(query: $0) }
+    let preparedTokens = searchTokens.compactMap { FuzzyMatcher.prepare(query: String($0)) }
 
     struct ScoredItem {
       let item: SessionManagerItem
       let result: ItemMatchResult
     }
 
+    var attention: [SessionManagerItem] = []
     var scored: [ScoredItem] = []
+    let ordinaryCount = waitingOnly ? 0 : allItems.count
 
-    for (idx, item) in allItems.enumerated() {
-      let prepared = allPreparedTargets[idx]
+    for index in 0..<(attentionTargets.count + ordinaryCount) {
+      let item: SessionManagerItem
+      let prepared: PreparedTargets
+      if index < attentionTargets.count {
+        (item, prepared) = attentionTargets[index]
+        if waitingOnly, case .attention(let row) = item, row.reason != .waiting { continue }
+      } else {
+        let ordinaryIndex = index - attentionTargets.count
+        item = allItems[ordinaryIndex]
+        prepared = allPreparedTargets[ordinaryIndex]
+      }
       let prepDisplay = prepared.display
       let prepSubtitle = prepared.subtitle
       let prefixLen = prepared.prefixLen
@@ -290,7 +339,18 @@ final class SessionManagerViewModel {
         displayNameIndices: displayIndices,
         subtitleIndices: subtitleIndices
       )
-      scored.append(ScoredItem(item: item, result: result))
+      if item.isAttention {
+        attention.append(item)
+        matchResults[item.id] = result
+      } else {
+        scored.append(ScoredItem(item: item, result: result))
+      }
+    }
+
+    if waitingOnly {
+      filteredItems = attention
+      selectedIndex = 0
+      return
     }
 
     // Sort by score desc, frecency as tiebreaker
@@ -301,29 +361,27 @@ final class SessionManagerViewModel {
       return freqA > freqB
     }
 
-    filteredItems = scored.map(\.item)
+    filteredItems = attention + scored.map(\.item)
     for s in scored {
       matchResults[s.item.id] = s.result
     }
 
-    // Prepend "New" option
     if let newItem = resolveNewOption(query: query) {
-      filteredItems.insert(newItem, at: 0)
-      // Select first real match (index 1) if available, otherwise select "New" (index 0)
-      selectedIndex = filteredItems.count > 1 ? 1 : 0
+      filteredItems.insert(newItem, at: attention.count)
+      selectedIndex = scored.isEmpty ? 0 : attention.count + 1
     } else {
-      selectedIndex = 0
+      selectedIndex = scored.isEmpty ? 0 : attention.count
     }
   }
 
   func moveUp() { selectedIndex = max(0, selectedIndex - 1) }
-  func moveDown() { selectedIndex = min(filteredItems.count - 1, selectedIndex + 1) }
+  func moveDown() { selectedIndex = min(max(0, filteredItems.count - 1), selectedIndex + 1) }
 
   func completionValue() -> String? {
-    guard selectedIndex < filteredItems.count else { return nil }
+    guard filteredItems.indices.contains(selectedIndex) else { return nil }
     let item = filteredItems[selectedIndex]
     switch item {
-    case .newSession: return nil
+    case .attention, .newSession: return nil
     case .runningSession(let s): return s.sidebarLabel
     case .directory(let u): return u.path
     case .sshHost(let h): return h.alias
@@ -335,7 +393,7 @@ final class SessionManagerViewModel {
     case .runningSession: return 0
     case .directory: return 1
     case .sshHost: return 2
-    case .newSession: return -1
+    case .attention, .newSession: return -1
     }
   }
 
@@ -391,16 +449,35 @@ final class SessionManagerViewModel {
     return .newSession(query: query, directory: directory, createDirectory: false, sshCommand: nil)
   }
 
-  func confirmSelection(modifierFlags: NSEvent.ModifierFlags = []) {
-    guard selectedIndex < filteredItems.count else { return }
-    didConfirmSelection = true
-    let item = filteredItems[selectedIndex]
+  func confirmSelection(
+    itemID: String? = nil, modifierFlags: NSEvent.ModifierFlags = [], dismiss: () -> Void = {}
+  ) {
+    let index = itemID.flatMap { id in filteredItems.firstIndex { $0.id == id } }
+    guard let index = itemID == nil ? selectedIndex : index,
+      filteredItems.indices.contains(index)
+    else { return }
+    let item = filteredItems[index]
+    didConfirmSelection = !item.isAttention
 
     if let key = item.frecencyKey {
       frecencyService.recordAccess(for: key)
     }
 
     switch item {
+    case .attention(let row):
+      guard let target = windowsStore.pane(byId: row.id),
+        windowsStore.trackedNSWindow(byId: target.window.id)?.window != nil,
+        windowsStore.attentionRows.contains(where: { $0.id == row.id })
+      else {
+        dismiss()
+        return
+      }
+      didConfirmSelection = true
+      didConfirmAttentionSelection = true
+      dismiss()
+      windowsStore.focusAttention(paneID: row.id)
+      return
+
     case .runningSession(let session):
       state.activeSession = session
 
@@ -458,5 +535,6 @@ final class SessionManagerViewModel {
         : (query.contains("/") || query.hasPrefix("~") ? directory.lastPathComponent : query)
       frecencyService.recordAccess(for: "session:\(sessionName)")
     }
+    dismiss()
   }
 }
