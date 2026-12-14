@@ -10,6 +10,7 @@ struct PaneCommand: ParsableCommand {
             Create.self,
             List.self,
             Get.self,
+            Status.self,
             Close.self,
             Focus.self,
             Resize.self,
@@ -64,6 +65,35 @@ struct PaneCommand: ParsableCommand {
 
         func run() throws {
             try IPCRun.single("getPane", ["id": id], format: format, as: PaneResponse.self)
+        }
+    }
+
+    struct Status: ParsableCommand {
+        static let configuration = CommandConfiguration(abstract: "Report the pane's agent status")
+
+        @Argument(help: "Status (working, needs-input, done, or idle)")
+        var status: AgentStatus
+
+        @Option(name: .long, help: "Pane ID (defaults to MISTTY_PANE_ID)")
+        var pane: Int?
+
+        @Option(name: .long, help: "Choose the output format")
+        var format: OutputFormat = .auto
+
+        func run() throws {
+            let environment = ProcessInfo.processInfo.environment
+            guard let paneId = pane ?? environment["MISTTY_PANE_ID"].flatMap(Int.init), paneId > 0 else {
+                throw ValidationError("Provide a positive --pane ID or run inside a Mistty pane")
+            }
+            var params: [String: Any] = ["paneId": paneId, "status": status.rawValue]
+            if pane == nil {
+                guard let instance = environment["MISTTY_PANE_INSTANCE"].flatMap(UUID.init(uuidString:)) else {
+                    throw ValidationError("MISTTY_PANE_INSTANCE is missing or invalid")
+                }
+                params["instance"] = instance.uuidString
+            }
+            IPCRun.fireAndForget("setPaneStatus", params, format: format,
+                                 success: "Pane \(paneId) status set to \(status.rawValue)")
         }
     }
 
@@ -213,3 +243,5 @@ struct PaneCommand: ParsableCommand {
         }
     }
 }
+
+extension AgentStatus: ExpressibleByArgument {}

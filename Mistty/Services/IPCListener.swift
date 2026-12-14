@@ -242,6 +242,13 @@ final class IPCListener {
     func dbl(_ key: String) -> Double { params[key] as? Double ?? 0 }
     func boo(_ key: String) -> Bool { params[key] as? Bool ?? false }
 
+    func integer(_ key: String) -> Int? {
+      guard let value = params[key] as? NSNumber,
+        CFGetTypeID(value) != CFBooleanGetTypeID()
+      else { return nil }
+      return value as? Int
+    }
+
     switch method {
     // Sessions
     case "createSession":
@@ -283,6 +290,19 @@ final class IPCListener {
       service.listPanes(tabId: int("tabId"), reply: reply)
     case "getPane":
       service.getPane(id: int("id"), reply: reply)
+    case "setPaneStatus":
+      guard let paneId = integer("paneId"), paneId > 0,
+        let status = str("status").flatMap(AgentStatus.init(rawValue:))
+      else {
+        reply(nil, MisttyIPC.error(.invalidArgument, "Expected a positive paneId and valid status"))
+        return
+      }
+      let instance = str("instance").flatMap(UUID.init(uuidString:))
+      guard params["instance"] == nil || instance != nil else {
+        reply(nil, MisttyIPC.error(.invalidArgument, "Invalid pane instance"))
+        return
+      }
+      service.setPaneStatus(paneId: paneId, status: status, instance: instance, reply: reply)
     case "closePane":
       service.closePane(id: int("id"), reply: reply)
     case "focusPane":
@@ -304,13 +324,6 @@ final class IPCListener {
 
     // Agents
     case "registerAgent", "reportAgent", "endAgent":
-      func integer(_ key: String) -> Int? {
-        guard let value = params[key] as? NSNumber,
-          CFGetTypeID(value) != CFBooleanGetTypeID()
-        else { return nil }
-        return value as? Int
-      }
-
       guard let paneId = integer("paneId"), paneId > 0,
         let instance = str("instance").flatMap(UUID.init(uuidString:))
       else {

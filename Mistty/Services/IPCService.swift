@@ -87,7 +87,13 @@ final class MisttyIPCService: Sendable {
     PaneResponse(
       id: pane.id,
       window: windowID,
-      directory: pane.directory?.path
+      directory: pane.directory?.path,
+      agent: pane.attention.agent,
+      status: pane.attention.status,
+      unread: pane.attention.unread,
+      needsAttention: pane.attention.needsAttention,
+      notificationTitle: pane.attention.notificationTitle,
+      notificationBody: pane.attention.notificationBody
     )
   }
 
@@ -398,6 +404,42 @@ final class MisttyIPCService: Sendable {
           startRow: 0, startCol: 0, endRow: rows - 1, endCol: cols - 1),
         .operationFailed, "Failed to read text from surface")
       return GetTextResponse(text: content)
+    }
+  }
+
+  func setPaneStatus(
+    paneId: Int, status: AgentStatus, instance: UUID? = nil,
+    reply: @escaping (Data?, Error?) -> Void
+  ) {
+    onMain(reply) {
+      guard paneId > 0 else {
+        throw MisttyIPC.error(.invalidArgument, "Expected a positive pane ID")
+      }
+
+      let store = self.windowsStore
+      let pane = try self.require(
+        store.pane(byId: paneId)?.pane, .entityNotFound, "Pane \(paneId) not found")
+      if let instance, instance != pane.identity.instance {
+        throw MisttyIPC.error(.invalidArgument, "Pane instance is stale")
+      }
+
+      let agent = "manual"
+      let foregroundPgid = pane.foregroundPgid
+      guard foregroundPgid > 0 else {
+        throw MisttyIPC.error(.invalidArgument, "Pane has no foreground job")
+      }
+
+      let current = pane.agentLaunch.flatMap { $0.launch.isAlive ? $0 : nil }
+      if let current, current.agent != agent {
+        throw MisttyIPC.error(.invalidArgument, "Pane has a live registered agent")
+      }
+      if current?.launch.pid != foregroundPgid {
+        _ = try self.require(
+          pane.registerAgent(pid: foregroundPgid, agent: agent, store: store),
+          .invalidArgument, "Cannot register pane foreground job")
+      }
+      store.record(.agent(agent, status), paneID: pane.id, viewed: store.viewedPaneID == pane.id)
+      return nil
     }
   }
 
