@@ -5,6 +5,7 @@ public enum CodexHookArguments {
     "SessionStart", "UserPromptSubmit", "PreToolUse", "PermissionRequest", "PostToolUse",
     "Interrupt", "Stop", "SessionEnd",
   ]
+  private static let permissionRecoveryEvents: Set<String> = ["PostToolUse", "Interrupt", "Stop"]
   private static let handler = #"[{hooks=[{type="command",command='"$MISTTY_AGENT_CLI" agent hook codex >/dev/null 2>&1 || :',timeout=3}]}]"#
   private static let valueOptions: Set<String> = [
     "-a", "--ask-for-approval", "-C", "--cd", "-i", "--image", "-m", "--model",
@@ -59,6 +60,9 @@ public enum CodexHookArguments {
       excluded.insert(String(path[1]))
     }
 
+    if !excluded.isDisjoint(with: permissionRecoveryEvents) {
+      excluded.insert("PermissionRequest")
+    }
     return events.filter { !excluded.contains($0) }.flatMap { ["-c", "hooks.\($0)=\(handler)"] }
   }
 }

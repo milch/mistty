@@ -12,6 +12,23 @@ final class AttentionFocusTests: XCTestCase {
   }
 
   @MainActor
+  func testReviewCanTargetSelectedPaneWhileTextFieldHasFocus() {
+    let (store, window, pane) = makeFocusFixture()
+    defer { window.close() }
+    let state = store.windows[0]
+    let field = NSTextField(frame: window.contentView?.bounds ?? .zero)
+    window.contentView?.addSubview(field)
+    window.makeFirstResponder(field)
+    XCTAssertTrue(AttentionFocus.hasTextResponder(in: window))
+    store.record(.osc("Build", "Done"), paneID: pane.id, viewed: false)
+
+    let content = ContentView(
+      state: state, windowsStore: store, commandRouter: WindowCommandRouter(windowsStore: store),
+      configStore: ConfigStore(config: .default))
+    XCTAssertEqual(content.nextReviewPaneID, pane.id)
+  }
+
+  @MainActor
   func testPickerSelectionAllowsReviewAndDismissalSuppressesIt() async {
     TerminalSurfaceView.skipSurfaceCreation = true
     defer { TerminalSurfaceView.skipSurfaceCreation = false }

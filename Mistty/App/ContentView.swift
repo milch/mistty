@@ -68,6 +68,10 @@ struct ContentView: View {
       }
   }
 
+  var nextReviewPaneID: Int? {
+    windowsStore.nextAttentionID(focused: windowsStore.viewedPaneID)
+  }
+
   /// Single sink for window-scoped commands routed by `WindowCommandRouter`.
   /// Each arm is the verbatim body of the `.onReceive` block it replaced —
   /// the per-window `isActiveTerminalWindow` guards were deleted because the
@@ -84,8 +88,7 @@ struct ContentView: View {
       windowsStore.attentionFocusAttempt = nil
       showingSessionManager = true
     case .nextAttention:
-      let focused = state.activeSession?.activeTab?.activePane?.id
-      if let next = windowsStore.nextAttentionID(focused: focused) {
+      if let next = nextReviewPaneID {
         windowsStore.focusAttention(paneID: next)
       }
     case .closePane:

@@ -21,7 +21,7 @@ final class CodexHookTests: XCTestCase {
     ])
   }
 
-  func testExplicitEventOverridesExcludeOnlyThatEvent() {
+  func testExplicitEventOverridesPreserveOtherLifecycleEvents() {
     let stop = #"""
       hooks.Stop=[{hooks=[{type="command",command="existing = value"}]}]
       """#
@@ -36,6 +36,17 @@ final class CodexHookTests: XCTestCase {
     }
     XCTAssertTrue(CodexHookArguments.make(argv: ["-c", "hooks={}"]).isEmpty)
     XCTAssertEqual(CodexHookArguments.make(argv: ["--", "-c", stop]), CodexHookArguments.make(argv: []))
+  }
+
+  func testPermissionWaitingRequiresRecoveryHooks() {
+    for event in ["Interrupt", "PostToolUse", "Stop"] {
+      let overrides = CodexHookArguments.make(argv: ["-c", "hooks.\(event)=[]"])
+      XCTAssertFalse(overrides.contains { $0.hasPrefix("hooks.PermissionRequest=") }, event)
+      XCTAssertFalse(overrides.contains { $0.hasPrefix("hooks.\(event)=") }, event)
+      XCTAssertTrue(overrides.contains { $0.hasPrefix("hooks.SessionStart=") }, event)
+    }
+    let unrelatedOverride = CodexHookArguments.make(argv: ["-c", "hooks.PreToolUse=[]"])
+    XCTAssertTrue(unrelatedOverride.contains { $0.hasPrefix("hooks.PermissionRequest=") })
   }
 
   func testHeadlessRemoteAndTrustBypassInvocationsHaveNoHookArguments() {

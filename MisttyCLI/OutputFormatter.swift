@@ -77,6 +77,9 @@ struct OutputFormatter {
     func printTable(headers: [String], rows: [[String]]) {
         guard !headers.isEmpty else { return }
 
+        let headers = headers.map(escapeNewlines)
+        let rows = rows.map { $0.map(escapeNewlines) }
+
         // Calculate column widths
         var widths = headers.map { $0.count }
         for row in rows {
@@ -87,7 +90,7 @@ struct OutputFormatter {
 
         // Print header
         let headerLine = headers.enumerated().map { i, h in
-            h.padding(toLength: widths[i], withPad: " ", startingAt: 0)
+            pad(h, to: widths[i])
         }.joined(separator: "  ")
         Swift.print(headerLine)
 
@@ -99,7 +102,7 @@ struct OutputFormatter {
         for row in rows {
             let line = row.enumerated().map { i, cell in
                 let width = i < widths.count ? widths[i] : cell.count
-                return cell.padding(toLength: width, withPad: " ", startingAt: 0)
+                return pad(cell, to: width)
             }.joined(separator: "  ")
             Swift.print(line)
         }
@@ -107,11 +110,19 @@ struct OutputFormatter {
 
     func printSingle(_ pairs: [(String, String)]) {
         guard !pairs.isEmpty else { return }
+        let pairs = pairs.map { (escapeNewlines($0.0), escapeNewlines($0.1)) }
         let maxKey = pairs.map { $0.0.count }.max() ?? 0
         for (key, value) in pairs {
-            let paddedKey = key.padding(toLength: maxKey, withPad: " ", startingAt: 0)
-            Swift.print("\(paddedKey)  \(value)")
+            Swift.print("\(pad(key, to: maxKey))  \(value)")
         }
+    }
+
+    private func escapeNewlines(_ text: String) -> String {
+        text.split(omittingEmptySubsequences: false, whereSeparator: \.isNewline).joined(separator: "\\n")
+    }
+
+    private func pad(_ text: String, to width: Int) -> String {
+        text + String(repeating: " ", count: max(0, width - text.count))
     }
 
     func printSuccess(_ message: String) {

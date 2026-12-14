@@ -1,5 +1,6 @@
 import AppKit
 import Foundation
+import MisttyShared
 import UserNotifications
 
 /// Resolve the title shown in a macOS notification. OSC 9 carries no title,
@@ -97,6 +98,7 @@ final class NotificationService: NSObject, UNUserNotificationCenterDelegate {
     let trimmedRaw = rawTitle.trimmingCharacters(in: .whitespacesAndNewlines)
     var title = trimmedRaw.isEmpty ? "Mistty" : trimmedRaw
     var threadID: String?
+    var paneIdentity: PaneIdentity?
 
     if let paneID, let store = windowsStore, let resolved = store.pane(byId: paneID) {
       title = resolveNotificationTitle(
@@ -104,24 +106,36 @@ final class NotificationService: NSObject, UNUserNotificationCenterDelegate {
         processTitle: resolved.pane.processTitle,
         sessionLabel: resolved.session.sidebarLabel)
       threadID = String(resolved.session.id)
+      paneIdentity = resolved.pane.identity
       let viewed = store.viewedPaneID == paneID
       store.record(.osc(title, body), paneID: paneID, viewed: viewed)
       if viewed { return }
     }
 
     requestAuthorizationIfNeeded()
-    postBanner(title: title, body: body, paneID: paneID, threadID: threadID)
+    postBanner(title: title, body: body, paneIdentity: paneIdentity, threadID: threadID)
   }
 
-  private func postBanner(title: String, body: String, paneID: Int?, threadID: String?) {
+  private func postBanner(title: String, body: String, paneIdentity: PaneIdentity?, threadID: String?) {
     let content = UNMutableNotificationContent()
     content.title = clampNotificationText(title)
     content.body = clampNotificationText(body)
     if let threadID { content.threadIdentifier = threadID }
-    if let paneID { content.userInfo = ["paneID": paneID] }
+    if let paneIdentity {
+      content.userInfo = ["paneID": paneIdentity.id, "paneInstance": paneIdentity.instance.uuidString]
+    }
     let request = UNNotificationRequest(
       identifier: UUID().uuidString, content: content, trigger: nil)
     UNUserNotificationCenter.current().add(request) { _ in }
+  }
+
+  static func bannerTarget(
+    paneID: Int, paneInstance: String?, in store: WindowsStore
+  ) -> Int? {
+    guard let paneInstance, let instance = UUID(uuidString: paneInstance),
+      store.pane(byId: paneID)?.pane.identity.instance == instance
+    else { return nil }
+    return paneID
   }
 
   // MARK: - UNUserNotificationCenterDelegate
@@ -142,8 +156,12 @@ final class NotificationService: NSObject, UNUserNotificationCenterDelegate {
     if response.actionIdentifier == UNNotificationDefaultActionIdentifier,
       let paneID = response.notification.request.content.userInfo["paneID"] as? Int
     {
+      let paneInstance = response.notification.request.content.userInfo["paneInstance"] as? String
       Task { @MainActor in
-        self.windowsStore?.focusAttention(paneID: paneID)
+        guard let store = self.windowsStore,
+          let target = Self.bannerTarget(paneID: paneID, paneInstance: paneInstance, in: store)
+        else { return }
+        store.focusAttention(paneID: target)
       }
     }
     completionHandler()

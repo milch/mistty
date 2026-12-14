@@ -3,6 +3,27 @@ import XCTest
 @testable import Mistty
 
 final class NotificationServiceTests: XCTestCase {
+  @MainActor
+  func testBannerTargetRejectsLegacyPayloadAndRestoredPane() {
+    let store = WindowsStore()
+    let tab = store.createWindow()
+      .createSession(name: "Build", directory: URL(fileURLWithPath: "/tmp")).activeTab!
+    let pane = tab.activePane!
+    let instance = pane.identity.instance.uuidString
+    XCTAssertEqual(NotificationService.bannerTarget(paneID: pane.id, paneInstance: instance, in: store), pane.id)
+    XCTAssertNil(NotificationService.bannerTarget(paneID: pane.id, paneInstance: nil, in: store))
+    XCTAssertNil(NotificationService.bannerTarget(paneID: pane.id, paneInstance: "invalid", in: store))
+
+    let restored = WindowsStore()
+    restored.restore(from: store.takeSnapshot(), config: MisttyConfig.current.restore)
+    for state in restored.pendingRestoreStates {
+      restored.registerRestoredWindow(state)
+    }
+
+    XCTAssertNotNil(restored.pane(byId: pane.id))
+    XCTAssertNil(NotificationService.bannerTarget(paneID: pane.id, paneInstance: instance, in: restored))
+  }
+
   func test_resolveTitle_usesRawTitleWhenPresent() {
     let result = resolveNotificationTitle(
       rawTitle: "Build finished", processTitle: "zsh", sessionLabel: "myproj")
