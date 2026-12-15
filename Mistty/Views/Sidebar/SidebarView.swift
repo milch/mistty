@@ -385,9 +385,6 @@ struct SidebarTabRow: View {
           .foregroundStyle(isActiveTab ? .primary : .secondary)
           .onTapGesture(count: 2) { beginEditing() }
       }
-      if let agentStatus {
-        AgentStatusIndicator(agentStatus)
-      }
       if tab.zoomedPane != nil {
         Image(systemName: "arrow.down.right.and.arrow.up.left")
           .font(.system(size: 9, weight: .semibold))
@@ -395,6 +392,11 @@ struct SidebarTabRow: View {
           .help("Zoomed pane")
       }
       Spacer()
+      if let agentStatus {
+        AgentStatusIndicator(agentStatus)
+          .frame(width: 17)
+          .padding(.trailing, 4)
+      }
     }
     .padding(.leading, 8)
     .padding(.vertical, 2)
