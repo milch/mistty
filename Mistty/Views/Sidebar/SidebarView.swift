@@ -167,10 +167,13 @@ private struct AgentStatusIndicator: View {
     Group {
       switch status {
       case .needsInput:
-        badge(
-          "exclamationmark",
-          light: Color(red: 0.84, green: 0.48, blue: 0.13),
-          dark: Color(red: 0.91, green: 0.63, blue: 0.30))
+        Image(systemName: "exclamationmark.square")
+          .font(.system(size: 17, weight: .semibold))
+          .foregroundStyle(
+            colorScheme == .dark
+              ? Color(red: 0.91, green: 0.63, blue: 0.30)
+              : Color(red: 0.76, green: 0.38, blue: 0.06))
+          .frame(width: 17, height: 17)
       case .working:
         badge(
           "play.fill",
