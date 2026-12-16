@@ -476,7 +476,7 @@ final class MisttyIPCService: Sendable {
 
   func reportAgent(
     identity: PaneIdentity, generation: UUID, status: AgentStatus, sessionID: String? = nil,
-    reply: @escaping (Data?, Error?) -> Void
+    startsSession: Bool = false, reply: @escaping (Data?, Error?) -> Void
   ) {
     onMain(reply) {
       let pane = try self.agentPane(identity)
@@ -488,7 +488,8 @@ final class MisttyIPCService: Sendable {
         pane.endAgent(identity, generation: generation, store: store)
         throw MisttyIPC.error(.invalidArgument, "Agent launch has exited")
       }
-      try self.bindAgentSession(sessionID, to: pane)
+      try self.bindAgentSession(
+        sessionID, to: pane, starting: startsSession && current.agent == "claude" && status == .idle)
       if sessionID != nil, current.agent == "claude", status == .needsInput,
         !current.launch.supportsClaudePermissionRecovery
       {
@@ -502,7 +503,7 @@ final class MisttyIPCService: Sendable {
 
   func endAgent(
     identity: PaneIdentity, generation: UUID, sessionID: String? = nil,
-    reply: @escaping (Data?, Error?) -> Void
+    endsSession: Bool = false, reply: @escaping (Data?, Error?) -> Void
   ) {
     onMain(reply) {
       let pane = try self.agentPane(identity)
@@ -510,14 +511,18 @@ final class MisttyIPCService: Sendable {
         throw MisttyIPC.error(.invalidArgument, "Agent launch is stale")
       }
       try self.bindAgentSession(sessionID, to: pane)
-      pane.endAgent(identity, generation: generation, store: self.windowsStore)
+      if endsSession, sessionID != nil, pane.agentLaunch?.agent == "claude" {
+        pane.endAgentSession(store: self.windowsStore)
+      } else {
+        pane.endAgent(identity, generation: generation, store: self.windowsStore)
+      }
       return nil
     }
   }
 
   @MainActor
-  private func bindAgentSession(_ sessionID: String?, to pane: MisttyPane) throws {
-    guard pane.bindAgentSession(sessionID) else {
+  private func bindAgentSession(_ sessionID: String?, to pane: MisttyPane, starting: Bool = false) throws {
+    guard pane.bindAgentSession(sessionID, starting: starting) else {
       throw MisttyIPC.error(.invalidArgument, "Agent session is stale")
     }
   }

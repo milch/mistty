@@ -129,11 +129,62 @@ final class AgentHookTests: XCTestCase {
     }
 
     let supported = try XCTUnwrap(pane.registerAgent(pid: process.processIdentifier, agent: "claude", store: store))
+    let start = await request(
+      "reportAgent", launch: supported, service: service,
+      extra: ["hook": "SessionStart", "sessionID": "old-root", "status": "idle"])
+    XCTAssertNil(start)
+    let end = await request(
+      "endAgent", launch: supported, service: service,
+      extra: ["hook": "SessionEnd", "sessionID": "old-root"])
+    XCTAssertNil(end)
+    let restart = await request(
+      "reportAgent", launch: supported, service: service,
+      extra: ["hook": "SessionStart", "sessionID": "new-root", "status": "idle"])
+    XCTAssertNil(restart)
     let report = await request(
       "reportAgent", launch: supported, service: service,
       extra: ["sessionID": "new-root", "status": "needs-input"])
     XCTAssertNil(report)
     XCTAssertEqual(pane.attention.status, .needsInput)
+    XCTAssertEqual(store.attentionRows.first?.reason, .waiting)
+  }
+
+  @MainActor
+  func testClaudeSessionChangeKeepsLaunchAndRejectsLateHooks() async throws {
+    let store = WindowsStore()
+    let session = store.createWindow().createSession(name: "test", directory: URL(fileURLWithPath: "/tmp"))
+    let pane = try XCTUnwrap(session.activeTab?.activePane)
+    let service = MisttyIPCService(windowsStore: store)
+    let launch = try XCTUnwrap(pane.registerAgent(pid: getpid(), agent: "claude", store: store))
+
+    func hook(_ name: String, _ id: String, line: UInt = #line) async throws -> MisttyIPC.ErrorCode? {
+      let input = try JSONSerialization.data(withJSONObject: ["hook_event_name": name, "session_id": id])
+      let event = try XCTUnwrap(AgentHook.event(agent: "claude", input: input), line: line)
+      var extra = ["hook": event.name, "sessionID": id]
+      if case .status(let status) = event.action { extra["status"] = status.rawValue }
+      return await request(
+        event.action == .end ? "endAgent" : "reportAgent", launch: launch, service: service, extra: extra)
+    }
+
+    for name in ["SessionStart", "Stop", "SessionEnd"] {
+      let error = try await hook(name, "first")
+      XCTAssertNil(error)
+    }
+    XCTAssertNil(pane.attention.status)
+    XCTAssertTrue(store.attentionRows.isEmpty)
+    XCTAssertEqual(pane.agentLaunch?.launch.generation, launch.generation)
+    let late = try await hook("Stop", "first")
+    XCTAssertEqual(late, .invalidArgument)
+    for name in ["SessionStart", "UserPromptSubmit"] {
+      let error = try await hook(name, "second")
+      XCTAssertNil(error)
+    }
+    for name in ["SessionEnd", "Stop", "SessionStart"] {
+      let error = try await hook(name, "first")
+      XCTAssertEqual(error, .invalidArgument)
+    }
+    XCTAssertEqual(pane.agentLaunch?.launch.sessionID, "second")
+    XCTAssertEqual(pane.attention.status, .working)
   }
 
   @MainActor

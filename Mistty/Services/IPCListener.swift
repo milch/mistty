@@ -363,9 +363,12 @@ final class IPCListener {
           return
         }
         service.reportAgent(
-          identity: identity, generation: generation, status: status, sessionID: sessionID, reply: reply)
+          identity: identity, generation: generation, status: status, sessionID: sessionID,
+          startsSession: str("hook") == "SessionStart", reply: reply)
       } else {
-        service.endAgent(identity: identity, generation: generation, sessionID: sessionID, reply: reply)
+        service.endAgent(
+          identity: identity, generation: generation, sessionID: sessionID,
+          endsSession: str("hook") == "SessionEnd", reply: reply)
       }
 
     // Windows

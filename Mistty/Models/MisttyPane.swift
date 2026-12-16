@@ -168,8 +168,14 @@ final class MisttyPane: Identifiable {
     timer.activate()
   }
 
-  func bindAgentSession(_ sessionID: String?) -> Bool {
-    agentLaunch?.launch.bindSession(sessionID) == true
+  func bindAgentSession(_ sessionID: String?, starting: Bool) -> Bool {
+    agentLaunch?.launch.bindSession(sessionID, starting: starting) == true
+  }
+
+  func endAgentSession(store: WindowsStore) {
+    agentLaunch?.launch.endSession()
+    AgentTrace.log(id, "Claude session ended, awaiting SessionStart")
+    store.record(.exit, paneID: id, viewed: false)
   }
 
   @discardableResult

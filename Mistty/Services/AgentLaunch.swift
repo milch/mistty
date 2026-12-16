@@ -6,7 +6,15 @@ struct AgentLaunch: Sendable {
   let identity: PaneIdentity
   let generation: UUID
   let pid: pid_t
-  private(set) var sessionID: String?
+  private enum Session {
+    case unbound, active(String), ended
+  }
+
+  private var session: Session = .unbound
+  var sessionID: String? {
+    guard case .active(let id) = session else { return nil }
+    return id
+  }
   private let startTime: (seconds: UInt64, microseconds: UInt64)?
 
   init(identity: PaneIdentity, generation: UUID, pid: pid_t) {
@@ -20,14 +28,19 @@ struct AgentLaunch: Sendable {
     self.identity == identity && self.generation == generation
   }
 
-  mutating func bindSession(_ id: String?) -> Bool {
-    guard let id else { return sessionID == nil }
-    guard !id.isEmpty else { return false }
-    if let sessionID {
-      return sessionID == id
+  mutating func bindSession(_ id: String?, starting: Bool) -> Bool {
+    switch session {
+    case .active(let current): return current == id
+    case .ended: guard starting else { return false }
+    case .unbound: if id == nil { return !starting }
     }
-    sessionID = id
+    guard let id, !id.isEmpty else { return false }
+    session = .active(id)
     return true
+  }
+
+  mutating func endSession() {
+    session = .ended
   }
 
   var isAlive: Bool {
