@@ -122,7 +122,6 @@ struct SidebarView: View {
       windowsStore.focusAttention(paneID: row.id)
     } label: {
       HStack(spacing: 6) {
-        indicator
         Text(row.title)
           .lineLimit(1)
         Spacer(minLength: 0)
@@ -130,10 +129,7 @@ struct SidebarView: View {
           Text("↗")
             .foregroundStyle(.secondary)
         }
-        if row.unread {
-          Text("•")
-            .foregroundStyle(Color.orange)
-        }
+        indicator
       }
       .contentShape(Rectangle())
     }
@@ -185,10 +181,12 @@ private struct AgentStatusIndicator: View {
           light: Color(red: 0.16, green: 0.58, blue: 0.35),
           dark: Color(red: 0.32, green: 0.76, blue: 0.47))
       case .idle: Text("○").foregroundStyle(.secondary).frame(width: 14)
-      case nil: Text("•").foregroundStyle(.secondary).frame(width: 14)
+      case nil: Image(systemName: "bell").foregroundStyle(.secondary)
       }
     }
     .fixedSize()
+    .frame(width: 17)
+    .padding(.trailing, 4)
     .help(label)
     .accessibilityLabel(label)
   }
@@ -397,8 +395,6 @@ struct SidebarTabRow: View {
       Spacer()
       if let agentStatus {
         AgentStatusIndicator(agentStatus)
-          .frame(width: 17)
-          .padding(.trailing, 4)
       }
     }
     .padding(.leading, 8)
