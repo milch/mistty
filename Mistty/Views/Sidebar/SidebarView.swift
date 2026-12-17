@@ -186,7 +186,6 @@ private struct AgentStatusIndicator: View {
     }
     .fixedSize()
     .frame(width: 17)
-    .padding(.trailing, 4)
     .help(label)
     .accessibilityLabel(label)
   }
