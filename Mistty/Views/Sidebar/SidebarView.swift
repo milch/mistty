@@ -211,6 +211,7 @@ private struct AgentStatusIndicator: View {
     .foregroundStyle(Color(white: dark ? 0.71 : 0.45))
     .frame(width: 17, height: 17)
     .fixedSize()
+    .padding(.trailing, 4)
     .help(label)
     .accessibilityLabel(label)
   }
