@@ -77,6 +77,7 @@ final class AgentHookTests: XCTestCase {
     for path in [
       "/Users/test/.local/share/claude/versions/2.1.335",
       "/Users/test/.local/share/claude/versions/2.1.346",
+      "/tmp/claude/versions/bundles/2.1.351@f4f43b9b4fde.0c15ea0d/claude.app/Contents/MacOS/claude",
       "/opt/homebrew/Caskroom/claude-code/2.2.0/claude",
       "/opt/homebrew/Caskroom/claude-code@latest/3.0.0/claude",
     ] {
@@ -89,6 +90,10 @@ final class AgentHookTests: XCTestCase {
       "/Users/test/.local/share/claude/versions/2.1",
       "/opt/homebrew/Caskroom/claude-code/2.1.332/claude",
       "/opt/homebrew/Caskroom/other/2.1.346/claude",
+      "/tmp/claude/versions/bundles/2.1.334@abc/claude.app/Contents/MacOS/claude",
+      "/tmp/claude/versions/bundles/2.1.351-beta@abc/claude.app/Contents/MacOS/claude",
+      "/tmp/claude/versions/bundles/2.1.351@abc/other.app/Contents/MacOS/claude",
+      "/tmp/other/versions/bundles/2.1.351@abc/claude.app/Contents/MacOS/claude",
       "/usr/local/bin/claude",
     ] {
       XCTAssertFalse(AgentLaunch.supportsClaudePermissionRecovery(at: path), path)
@@ -113,11 +118,12 @@ final class AgentHookTests: XCTestCase {
 
     let files = FileManager.default
     let tempDirectory = files.temporaryDirectory.appendingPathComponent(UUID().uuidString)
-    let releases = tempDirectory.appendingPathComponent("claude/versions")
+    let releases = tempDirectory.appendingPathComponent(
+      "claude/versions/bundles/2.1.351@f4f43b9b4fde.0c15ea0d/claude.app/Contents/MacOS")
     try files.createDirectory(at: releases, withIntermediateDirectories: true)
     defer { try? files.removeItem(at: tempDirectory) }
 
-    let executable = releases.appendingPathComponent("2.1.346")
+    let executable = releases.appendingPathComponent("claude")
     try files.copyItem(at: URL(fileURLWithPath: "/bin/sleep"), to: executable)
     let process = Process()
     process.executableURL = executable
@@ -141,10 +147,15 @@ final class AgentHookTests: XCTestCase {
       "reportAgent", launch: supported, service: service,
       extra: ["hook": "SessionStart", "sessionID": "new-root", "status": "idle"])
     XCTAssertNil(restart)
+    let working = await request(
+      "reportAgent", launch: supported, service: service,
+      extra: ["sessionID": "new-root", "status": "working"])
+    XCTAssertNil(working)
     let report = await request(
       "reportAgent", launch: supported, service: service,
       extra: ["sessionID": "new-root", "status": "needs-input"])
     XCTAssertNil(report)
+    store.record(.osc("Claude", "Question"), paneID: pane.id, viewed: false)
     XCTAssertEqual(pane.attention.status, .needsInput)
     XCTAssertEqual(store.attentionRows.first?.reason, .waiting)
   }

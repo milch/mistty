@@ -56,10 +56,16 @@ struct AgentLaunch: Sendable {
   }
 
   static func supportsClaudePermissionRecovery(at executable: String) -> Bool {
-    let suffix = Array(executable.split(separator: "/").suffix(4))
+    let path = executable.split(separator: "/")
+    let suffix = Array(path.suffix(4))
     let version: Substring
     if suffix.dropLast().suffix(2).elementsEqual(["claude", "versions"]), let release = suffix.last {
       version = release
+    } else if suffix.elementsEqual(["claude.app", "Contents", "MacOS", "claude"]),
+      path.dropLast(5).suffix(3).elementsEqual(["claude", "versions", "bundles"]),
+      let release = path.dropLast(4).last
+    {
+      version = release.prefix { $0 != "@" }
     } else if suffix.count == 4, suffix[0] == "Caskroom", suffix[3] == "claude",
       ["claude-code", "claude-code@latest"].contains(suffix[1])
     {
