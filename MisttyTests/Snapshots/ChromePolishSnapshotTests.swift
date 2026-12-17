@@ -1,6 +1,7 @@
 import AppKit
 import CoreText
 import SnapshotTesting
+import MisttyShared
 import SwiftUI
 import XCTest
 
@@ -141,12 +142,24 @@ final class ChromePolishSnapshotTests: XCTestCase {
     second.processTitle = "Run tests"
     windowsStore.record(.agent("codex", .done), paneID: second.id, viewed: false)
 
-    let size = CGSize(width: 220, height: 320)
+    for status in [AgentStatus.working, .idle] {
+      session.addTab()
+      let agent = try XCTUnwrap(session.activeTab?.activePane)
+      windowsStore.record(.agent("claude", status), paneID: agent.id, viewed: false)
+    }
+    let other = windowsStore.createWindow().createSession(name: "remote", directory: session.directory)
+    let notification = try XCTUnwrap(other.activeTab?.activePane)
+    notification.processTitle = "Build ready"
+    windowsStore.record(.osc("Build", "Ready"), paneID: notification.id, viewed: false)
+
+    let size = CGSize(width: 220, height: 420)
     let view = SidebarView(state: state, windowsStore: windowsStore, width: .constant(size.width))
       .frame(width: size.width, height: size.height)
       .background(Color(NSColor.windowBackgroundColor))
 
     assertSnapshot(of: host(view, size: size), as: .image(size: size), named: "sidebar-headers")
+    assertSnapshot(
+      of: host(view, size: size, appearance: .aqua), as: .image(size: size), named: "sidebar-headers-light")
   }
 
   func test_sidebar_sessionRow_withProcessIcon() {

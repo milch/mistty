@@ -70,7 +70,7 @@ struct SidebarView: View {
         sidebarHeader("ATTENTION", count: attention.count)
           .accessibilityLabel("Attention, \(attention.count) items")
         ForEach(attention, id: \.sidebarID) { row in
-          attentionButton(row)
+          SidebarAttentionRow(row: row, windowID: state.id, windowsStore: windowsStore)
         }
       }
       sidebarHeader("SESSIONS")
@@ -107,15 +107,30 @@ struct SidebarView: View {
     .accessibilityElement(children: .combine)
     .accessibilityAddTraits(.isHeader)
   }
+}
 
-  private func attentionButton(_ row: AttentionRow) -> some View {
+private struct SidebarAttentionRow: View {
+  @Environment(\.colorScheme) private var colorScheme
+  let row: AttentionRow
+  let windowID: Int
+  let windowsStore: WindowsStore
+
+  var body: some View {
+    let dark = colorScheme == .dark
     let indicator: AgentStatusIndicator
+    let tint: Color
     switch row.reason {
-    case .waiting: indicator = AgentStatusIndicator(.needsInput)
-    case .completed: indicator = AgentStatusIndicator(.done)
-    case .notification: indicator = .notification
+    case .waiting:
+      indicator = AgentStatusIndicator(.needsInput)
+      tint = dark ? Color(red: 0.92, green: 0.60, blue: 0.22) : Color(red: 0.88, green: 0.51, blue: 0.09)
+    case .completed:
+      indicator = AgentStatusIndicator(.done)
+      tint = dark ? Color(red: 0.28, green: 0.77, blue: 0.46) : Color(red: 0.13, green: 0.63, blue: 0.34)
+    case .notification:
+      indicator = .notification
+      tint = dark ? Color(red: 0.65, green: 0.66, blue: 0.71) : Color(red: 0.51, green: 0.52, blue: 0.56)
     }
-    let isRemote = row.windowID != state.id
+    let isRemote = row.windowID != windowID
     let context = "\(row.title), \(indicator.label), session \(row.session), window \(row.windowID)"
     let label = row.unread ? context + ", unread" : context
     return Button {
@@ -131,6 +146,13 @@ struct SidebarView: View {
         }
         indicator
       }
+      .padding(.leading, 8)
+      .frame(minHeight: 25)
+      .background(tint.opacity(dark ? 0.19 : 0.13))
+      .overlay(alignment: .leading) {
+        Rectangle().fill(tint).frame(width: 2)
+      }
+      .clipShape(RoundedRectangle(cornerRadius: 4))
       .contentShape(Rectangle())
     }
     .buttonStyle(.plain)
@@ -160,42 +182,37 @@ private struct AgentStatusIndicator: View {
   }
 
   var body: some View {
+    let dark = colorScheme == .dark
     Group {
       switch status {
       case .needsInput:
-        Image(systemName: "exclamationmark.square")
-          .font(.system(size: 17, weight: .semibold))
+        Image(systemName: "questionmark.circle")
           .foregroundStyle(
-            colorScheme == .dark
-              ? Color(red: 0.91, green: 0.63, blue: 0.30)
-              : Color(red: 0.76, green: 0.38, blue: 0.06))
-          .frame(width: 17, height: 17)
+            dark ? Color(red: 0.91, green: 0.63, blue: 0.30) : Color(red: 0.76, green: 0.38, blue: 0.06))
       case .working:
-        badge(
-          "play.fill",
-          light: Color(red: 0.24, green: 0.49, blue: 0.81),
-          dark: Color(red: 0.36, green: 0.65, blue: 0.93))
+        Image(systemName: "ellipsis.circle")
+          .foregroundStyle(
+            dark ? Color(red: 0.36, green: 0.65, blue: 0.93) : Color(red: 0.24, green: 0.49, blue: 0.81))
       case .done:
-        badge(
-          "checkmark",
-          light: Color(red: 0.16, green: 0.58, blue: 0.35),
-          dark: Color(red: 0.32, green: 0.76, blue: 0.47))
-      case .idle: Text("○").foregroundStyle(.secondary).frame(width: 14)
-      case nil: Image(systemName: "bell").foregroundStyle(.secondary)
+        Image(systemName: "checkmark")
+          .font(.system(size: 9, weight: .bold))
+          .foregroundStyle(dark ? Color(white: 0.18) : .white)
+          .frame(width: 17, height: 17)
+          .background(
+            dark ? Color(red: 0.32, green: 0.76, blue: 0.47) : Color(red: 0.16, green: 0.58, blue: 0.35),
+            in: Circle())
+      case .idle:
+        Text("○").font(.system(size: 13))
+      case nil:
+        Image(systemName: "bell.circle")
       }
     }
+    .font(.system(size: 17, weight: .semibold))
+    .foregroundStyle(Color(white: dark ? 0.71 : 0.45))
+    .frame(width: 17, height: 17)
     .fixedSize()
-    .frame(width: 17)
     .help(label)
     .accessibilityLabel(label)
-  }
-
-  private func badge(_ symbol: String, light: Color, dark: Color) -> some View {
-    Image(systemName: symbol)
-      .font(.system(size: 9, weight: .bold))
-      .foregroundStyle(colorScheme == .dark ? Color(white: 0.18) : .white)
-      .frame(width: 17, height: 17)
-      .background(colorScheme == .dark ? dark : light, in: Circle())
   }
 }
 
