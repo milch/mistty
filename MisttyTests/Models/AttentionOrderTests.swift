@@ -45,11 +45,32 @@ final class AttentionOrderTests: XCTestCase {
     store.record(.agent("codex", .needsInput), paneID: waiting.id, viewed: false)
     store.record(.review, paneID: done.id, viewed: true)
 
-    XCTAssertEqual(store.attentionCounts, AttentionCounts(waiting: 1, running: 1, completed: 1, tracked: 3))
+    XCTAssertEqual(store.attentionCounts, AttentionCounts(waiting: 1, running: 1, completed: 1, pending: 1))
     XCTAssertEqual(store.attentionRows.map(\.id), [waiting.id])
     XCTAssertTrue(first.hasUnread)
     first.hasBell = false
     XCTAssertFalse(first.hasUnread)
+  }
+
+  func testToolbarDistinguishesNotificationsFromAgentActivity() throws {
+    let store = WindowsStore()
+    let session = store.createWindow().createSession(name: "Test", directory: URL(fileURLWithPath: "/tmp"))
+    let pane = try XCTUnwrap(session.activeTab?.activePane)
+    store.record(.osc("Build", "Ready"), paneID: pane.id, viewed: false)
+    XCTAssertEqual(store.attentionCounts, AttentionCounts(notifications: 1, pending: 1))
+    XCTAssertEqual(store.attentionCounts.tracked, 0)
+
+    store.record(.agent("claude", .needsInput), paneID: pane.id, viewed: false)
+    XCTAssertEqual(store.attentionCounts, AttentionCounts(waiting: 1, pending: 1))
+    store.record(.agent("claude", .working), paneID: pane.id, viewed: false)
+    XCTAssertEqual(store.attentionCounts, AttentionCounts(running: 1, notifications: 1, pending: 1))
+    store.record(.agent("claude", .done), paneID: pane.id, viewed: false)
+    XCTAssertEqual(store.attentionCounts, AttentionCounts(completed: 1, pending: 1))
+    store.record(.review, paneID: pane.id, viewed: true)
+    XCTAssertEqual(store.attentionCounts, AttentionCounts(completed: 1))
+    store.record(.agent("claude", .idle), paneID: pane.id, viewed: true)
+    XCTAssertEqual(store.attentionCounts, AttentionCounts(idle: 1))
+    XCTAssertEqual(store.attentionCounts.tracked, 1)
   }
 
   func testMoveCloseRestore() {

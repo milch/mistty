@@ -144,7 +144,7 @@ private struct SidebarAttentionRow: View {
           Text("↗")
             .foregroundStyle(.secondary)
         }
-        indicator
+        indicator.padding(.trailing, 4)
       }
       .padding(.leading, 8)
       .frame(minHeight: 25)
@@ -161,7 +161,7 @@ private struct SidebarAttentionRow: View {
   }
 }
 
-private struct AgentStatusIndicator: View {
+struct AgentStatusIndicator: View {
   @Environment(\.colorScheme) private var colorScheme
   let status: AgentStatus?
 
@@ -211,7 +211,6 @@ private struct AgentStatusIndicator: View {
     .foregroundStyle(Color(white: dark ? 0.71 : 0.45))
     .frame(width: 17, height: 17)
     .fixedSize()
-    .padding(.trailing, 4)
     .help(label)
     .accessibilityLabel(label)
   }
@@ -411,7 +410,7 @@ struct SidebarTabRow: View {
       }
       Spacer()
       if let agentStatus {
-        AgentStatusIndicator(agentStatus)
+        AgentStatusIndicator(agentStatus).padding(.trailing, 4)
       }
     }
     .padding(.leading, 8)

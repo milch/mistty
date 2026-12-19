@@ -1,3 +1,4 @@
+import MisttyShared
 import SwiftUI
 
 struct AttentionToolbar: View {
@@ -10,29 +11,57 @@ struct AttentionToolbar: View {
   }
 
   var body: some View {
-    VStack(spacing: 0) {
-      Divider()
+    GeometryReader { geometry in
       ViewThatFits(in: .horizontal) {
-        controls(showHints: true)
-        controls(showHints: false)
+        if geometry.size.width > 740 {
+          controls(labels: true, hints: true)
+        }
+        if geometry.size.width > 590 {
+          controls(labels: true, hints: false)
+        }
+        controls(labels: false, hints: false)
       }
-      .font(.caption)
-      .padding(.horizontal, 12)
-      .padding(.vertical, 5)
+      .font(.system(size: 12))
+      .padding(.horizontal, geometry.size.width > 740 ? 12 : 9)
+      .frame(maxWidth: .infinity, maxHeight: .infinity)
     }
+    .frame(height: 34)
     .background(.bar)
+    .overlay(alignment: .top) { Divider() }
   }
 
-  private func controls(showHints: Bool) -> some View {
+  private func controls(labels: Bool, hints: Bool) -> some View {
     HStack(spacing: 8) {
-      Text("\(counts.waiting) waiting · \(counts.running) running · \(counts.completed) completed")
-        .foregroundStyle(.secondary)
-        .monospacedDigit()
-        .lineLimit(1)
-        .fixedSize(horizontal: showHints, vertical: false)
+      HStack(spacing: hints ? 16 : 10) {
+        count(counts.waiting, "waiting", .needsInput, labels)
+        count(counts.running, "running", .working, labels)
+        count(counts.completed, "completed", .done, labels)
+        count(counts.idle, "idle", .idle, labels)
+        count(counts.notifications, counts.notifications == 1 ? "notification" : "notifications", nil, labels)
+      }
+      .fixedSize()
       Spacer(minLength: 0)
-      actionButton("Switch", shortcut: .sessionManager, command: .sessionManager, showHint: showHints)
-      actionButton("Review", shortcut: .nextAttention, command: .nextAttention, showHint: showHints)
+      HStack(spacing: labels ? 13 : 9) {
+        if labels { Divider().frame(height: 16) }
+        actionButton("Switch", shortcut: .sessionManager, command: .sessionManager, showHint: hints)
+        actionButton("Review", shortcut: .nextAttention, command: .nextAttention, showHint: hints)
+          .disabled(counts.pending == 0)
+      }
+      .fixedSize()
+    }
+  }
+
+  @ViewBuilder
+  private func count(_ number: Int, _ label: String, _ status: AgentStatus?, _ showLabel: Bool) -> some View {
+    if number > 0 {
+      HStack(spacing: showLabel ? 6 : 4) {
+        AgentStatusIndicator(status)
+        Text(number.formatted()).monospacedDigit().fontWeight(.semibold)
+        if showLabel { Text(label).foregroundStyle(.secondary) }
+      }
+      .accessibilityElement(children: .ignore)
+      .accessibilityLabel("\(number) \(label)")
+      .help("\(number) \(label)")
     }
   }
 
@@ -42,17 +71,25 @@ struct AttentionToolbar: View {
     Button {
       dispatch(command)
     } label: {
-      HStack(spacing: 4) {
+      HStack(spacing: 6) {
+        Text(title).fontWeight(.medium)
         if showHint, let chord = shortcuts.primary(for: shortcut) {
           Text(Self.shortcutHint(chord))
+            .font(.system(size: 11, weight: .medium))
             .foregroundStyle(.secondary)
+            .padding(.horizontal, 4)
+            .frame(height: 18)
+            .background(.primary.opacity(0.045), in: RoundedRectangle(cornerRadius: 4))
+            .overlay {
+              RoundedRectangle(cornerRadius: 4).strokeBorder(.primary.opacity(0.12))
+            }
             .accessibilityHidden(true)
         }
-        Text(title)
       }
-      .fixedSize()
+      .frame(minHeight: 26)
+      .contentShape(Rectangle())
     }
-    .buttonStyle(.borderless)
+    .buttonStyle(.plain)
   }
 
   private static func shortcutHint(_ chord: Chord) -> String {

@@ -19,11 +19,24 @@ struct AttentionRow: Equatable, Identifiable {
   let order: UInt64
 }
 
+private extension PaneAttention {
+  var reason: AttentionRow.Reason? {
+    guard needsAttention else { return nil }
+    if status == .needsInput { return .waiting }
+    if agentUnread && status == .done { return .completed }
+    return .notification
+  }
+}
+
 struct AttentionCounts: Equatable {
   var waiting = 0
   var running = 0
   var completed = 0
-  var tracked = 0
+  var idle = 0
+  var notifications = 0
+  var pending = 0
+
+  var tracked: Int { waiting + running + completed + idle }
 }
 
 extension WindowsStore {
@@ -62,16 +75,7 @@ extension WindowsStore {
         for tab in session.tabs {
           for pane in tab.panes {
             let attention = pane.attention
-            guard let order = attention.order else { continue }
-
-            let reason: AttentionRow.Reason
-            if attention.status == .needsInput {
-              reason = .waiting
-            } else if attention.agentUnread && attention.status == .done {
-              reason = .completed
-            } else {
-              reason = .notification
-            }
+            guard let order = attention.order, let reason = attention.reason else { continue }
 
             let notification = [attention.notificationTitle, attention.notificationBody]
               .compactMap { $0 }
@@ -94,13 +98,17 @@ extension WindowsStore {
     let panes = windows.flatMap(\.sessions).flatMap(\.tabs).flatMap(\.panes)
     var counts = AttentionCounts()
     for pane in panes {
-      guard let status = pane.attention.status else { continue }
-      counts.tracked += 1
-      switch status {
+      let attention = pane.attention
+      if let reason = attention.reason {
+        counts.pending += 1
+        if reason == .notification { counts.notifications += 1 }
+      }
+      switch attention.status {
       case .needsInput: counts.waiting += 1
       case .working: counts.running += 1
       case .done: counts.completed += 1
-      case .idle: break
+      case .idle: counts.idle += 1
+      case nil: break
       }
     }
     return counts

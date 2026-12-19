@@ -127,6 +127,24 @@ final class ChromePolishSnapshotTests: XCTestCase {
     )
   }
 
+  func test_attentionToolbar() {
+    let testName = #function
+    let mixed = AttentionCounts(waiting: 2, running: 1, completed: 1, pending: 3)
+    func check(_ name: String, _ counts: AttentionCounts, width: CGFloat, appearance: NSAppearance.Name) {
+      let size = CGSize(width: width, height: 34)
+      let view = AttentionToolbar(counts: counts, shortcuts: .default) { _ in }
+        .frame(width: width, height: size.height)
+        .background(Color(NSColor.windowBackgroundColor))
+      assertSnapshot(
+        of: host(view, size: size, appearance: appearance), as: .image(size: size), named: name, testName: testName)
+    }
+    check("wide", mixed, width: 850, appearance: .darkAqua)
+    check("medium", mixed, width: 620, appearance: .aqua)
+    check("narrow", mixed, width: 380, appearance: .darkAqua)
+    check("notification", AttentionCounts(notifications: 1, pending: 1), width: 850, appearance: .aqua)
+    check("idle", AttentionCounts(idle: 2), width: 850, appearance: .darkAqua)
+  }
+
   // MARK: - Sidebar row
 
   func test_sidebar_attentionAndSessionsHeaders() throws {

@@ -240,8 +240,7 @@ struct ContentView: View {
       mainContent
       let enabled = configStore.config.ui.showAttentionToolbar
       let counts = enabled ? windowsStore.attentionCounts : AttentionCounts()
-      let pending = enabled && counts.tracked == 0 ? windowsStore.attentionRows.count : 0
-      if AttentionToolbar.visible(enabled: enabled, tracked: counts.tracked, pending: pending) {
+      if AttentionToolbar.visible(enabled: enabled, tracked: counts.tracked, pending: counts.pending) {
         AttentionToolbar(counts: counts, shortcuts: configStore.config.shortcuts) { command in
           commandRouter.dispatch(command)
         }

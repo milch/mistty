@@ -62,6 +62,8 @@ The sidebar and `Cmd+J` show Attention across Mistty windows. Each window's Sess
 
 A pane can show an agent's status alongside an unread terminal notification. Viewing the pane acknowledges unread notifications and completions. A waiting item stays in Attention until the agent leaves the waiting state. A reviewed completion still shows Done on its pane until the agent starts work again or exits. Agent status and unread attention are cleared on app relaunch, even when Mistty restores the pane.
 
+The bottom toolbar shows nonzero agent counts across all windows and a bell count for notification rows. It hides shortcut hints first and then count labels as the window narrows. Switch opens the session picker. Review cycles through pending items and is disabled when Attention is empty.
+
 Add or update these entries in `~/.config/mistty/config.toml`. The values shown are the defaults. Set `show_attention_toolbar = false` to hide the toolbar control while keeping sidebar, picker, and keyboard navigation.
 
 ```toml
