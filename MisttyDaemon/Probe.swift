@@ -9,6 +9,7 @@ enum Probe {
         let chunks: [Data]
         let limit: Int?
         let attention: Bool?
+        let clipboard: Bool?
         let registry: Bool?
         let workspace: Bool?
         let pty: Bool?
@@ -27,14 +28,15 @@ enum Probe {
     static func run() async throws {
         guard let frame = readLine() else { throw CocoaError(.fileReadCorruptFile) }
         let request = try JSONDecoder().decode(Request.self, from: Data(frame.utf8))
-        if request.registry == true || request.workspace == true || request.attention == true {
+        if request.registry == true || request.workspace == true || request.attention == true || request.clipboard == true {
             let root = URL(filePath: "/private/tmp/mistty-" + UUID().uuidString)
             try FileManager.default.createDirectory(at: root, withIntermediateDirectories: false,
                                                     attributes: [.posixPermissions: 0o700])
             defer { try? FileManager.default.removeItem(at: root) }
             let fixture = RegistryProbe(root: root)
             let data: Data
-            if request.attention == true { data = try await fixture.attention() }
+            if request.clipboard == true { data = try await fixture.clipboard() }
+            else if request.attention == true { data = try await fixture.attention() }
             else if request.registry == true { data = try fixture.launch() }
             else { data = try await fixture.workspace() }
             try FileHandle.standardOutput.write(contentsOf: data + [10])

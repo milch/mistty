@@ -82,7 +82,7 @@ package struct AgentLaunch: Sendable {
     return numbers.count == 3 && !numbers.lexicographicallyPrecedes([2, 1, 335])
   }
 
-  private static func liveStartTime(of pid: pid_t) -> (seconds: UInt64, microseconds: UInt64)? {
+  package static func liveStartTime(of pid: pid_t) -> (seconds: UInt64, microseconds: UInt64)? {
     guard pid > 0 else { return nil }
     var info = proc_bsdinfo()
     let size = Int32(MemoryLayout<proc_bsdinfo>.size)

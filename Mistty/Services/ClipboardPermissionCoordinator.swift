@@ -57,6 +57,10 @@ final class ClipboardPermissionCoordinator {
     sessionOverrides = sessionOverrides.filter { !$0.key.hasPrefix(prefix) }
   }
 
+  func clearOverrides() {
+    sessionOverrides.removeAll()
+  }
+
   // MARK: - Decision
 
   /// Resolve the effective mode for `executable` in `sessionID` against the
@@ -176,9 +180,10 @@ final class ClipboardPermissionCoordinator {
     }
   }
 
-  private func presentPrompt(
+  @discardableResult
+  func presentPrompt(
     executable: String, on window: NSWindow, completion: @escaping (Choice) -> Void
-  ) {
+  ) -> NSWindow {
     let alert = NSAlert()
     alert.alertStyle = .warning
     alert.messageText = "Allow “\(executable)” to read your clipboard?"
@@ -204,5 +209,6 @@ final class ClipboardPermissionCoordinator {
         completion(choice)
       }
     }
+    return alert.window
   }
 }

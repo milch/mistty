@@ -2,7 +2,7 @@ import Foundation
 import MisttyShared
 
 package struct CLIService: Sendable {
-    private let workspace: WorkspaceService
+    let workspace: WorkspaceService
 
     package init(workspace: WorkspaceService) {
         self.workspace = workspace
@@ -41,7 +41,7 @@ private extension CLIRequest {
 }
 
 private extension WorkspaceService {
-    func handleCLI(_ request: CLIRequest) throws -> Data {
+    func handleCLI(_ request: CLIRequest) async throws -> Data {
         let encoder = JSONEncoder()
         if request.method == "getStateSnapshot" {
             encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
@@ -50,11 +50,11 @@ private extension WorkspaceService {
                 agents.restorableSession(pane, worker: worker(pane.identity))
             })
         }
-        guard let response = try dispatchCLI(request) else { return Data("{}".utf8) }
+        guard let response = try await dispatchCLI(request) else { return Data("{}".utf8) }
         return try encoder.encode(response)
     }
 
-    func dispatchCLI(_ request: CLIRequest) throws -> (any Encodable)? {
+    func dispatchCLI(_ request: CLIRequest) async throws -> (any Encodable)? {
         let name = request.string("name")
         let exec = request.string("exec")
         switch request.method {
@@ -166,12 +166,12 @@ private extension WorkspaceService {
                 throw MisttyIPC.error(.invalidArgument, "Pane target is stale")
             }
             guard let worker = worker(pane.identity) else { throw WorkspaceError.notFound }
-            if request.method == "getText" { return try GetTextResponse(text: worker.gridText()) }
+            if request.method == "getText" { return try await GetTextResponse(text: worker.gridText()) }
             let command = request.method == "runCommand" || request.method == "checkedRunCommand"
             let text = try request.required(command ? "command" : "keys")
             var bytes = Data(text.utf8)
             if command { bytes.append(10) }
-            try worker.write(bytes)
+            try await worker.enqueueInput(bytes)
 
         case "closePopup":
             _ = try generated(.closePopup(request.id("popupId")))

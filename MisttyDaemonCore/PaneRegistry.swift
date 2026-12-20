@@ -10,13 +10,16 @@ package final class PaneRegistry {
 
     private let epoch: UUID
     private let handshake: Handshake?
+    private let clipboard: ClipboardBroker?
     private let notify: @Sendable (PaneIdentity, Event) -> Void
     private var configRevision: UInt64 = 0
     private var workers: [PaneIdentity: PaneWorker] = [:]
 
-    package init(epoch: UUID, handshake: Handshake? = nil, notify: @escaping @Sendable (PaneIdentity, Event) -> Void) {
+    package init(epoch: UUID, handshake: Handshake? = nil, clipboard: ClipboardBroker? = nil,
+                 notify: @escaping @Sendable (PaneIdentity, Event) -> Void) {
         self.epoch = epoch
         self.handshake = handshake
+        self.clipboard = clipboard
         self.notify = notify
     }
 
@@ -26,7 +29,7 @@ package final class PaneRegistry {
 
     func reloadConfig() throws {
         configRevision += 1
-        for worker in workers.values { try worker.apply(.policy(revision: configRevision)) }
+        for worker in workers.values { worker.reload(configRevision) }
     }
 
     package func start(_ pane: PaneIdentity, settings: LaunchSettings) throws {
@@ -36,22 +39,17 @@ package final class PaneRegistry {
         let worker = try PaneWorker(argv: settings.argv, cwd: settings.cwd,
                                     env: settings.environment, size: settings.size,
                                     epoch: epoch, identity: pane,
-                                    handshake: handshake,
+                                    handshake: handshake, clipboard: clipboard,
+                                    initialBytes: settings.initialBytes, configRevision: configRevision,
                                     onEffects: { [notify] in notify(pane, .effects) },
                                     onDismiss: wait ? dismiss : nil) {
             [notify] status in notify(pane, .exited(status: status, wait: wait))
         }
-        do {
-            if configRevision > 0 { try worker.apply(.policy(revision: configRevision)) }
-            if !settings.initialBytes.isEmpty { try worker.write(settings.initialBytes) }
-            workers[pane] = worker
-        } catch {
-            worker.close()
-            throw error
-        }
+        workers[pane] = worker
     }
 
     package func close(_ pane: PaneIdentity) {
+        clipboard?.bind(pane, session: nil)
         workers.removeValue(forKey: pane)?.close()
     }
 
@@ -66,8 +64,9 @@ package final class PaneRegistry {
                     let (exec, mode) = command.launch(in: session)
                     let request = LaunchRequest(pane: pane.identity, directory: pane.currentWorkingDirectory ?? pane.directory,
                                                 command: exec, mode: mode, bundleURL: bundleURL, lastSize: pane.size)
-                    try start(pane.identity, settings: launcher.prepare(request))
                     started.append(pane.identity)
+                    clipboard?.bind(pane.identity, session: session.id)
+                    try start(pane.identity, settings: launcher.prepare(request))
                 }
                 for popup in session.popups where !existing.contains(popup.pane.identity) {
                     let pane = popup.pane
@@ -75,8 +74,9 @@ package final class PaneRegistry {
                                                 command: popup.definition.launchCommand,
                                                 waitAfterCommand: !popup.definition.closeOnExit,
                                                 bundleURL: bundleURL, lastSize: pane.size)
-                    try start(pane.identity, settings: launcher.prepare(request))
                     started.append(pane.identity)
+                    clipboard?.bind(pane.identity, session: session.id)
+                    try start(pane.identity, settings: launcher.prepare(request))
                 }
             }
         } catch {
@@ -84,6 +84,14 @@ package final class PaneRegistry {
             throw error
         }
         removed.forEach(close)
+        for session in next.sessions {
+            for pane in session.tabs.flatMap(\.panes) where existing.contains(pane.identity) {
+                clipboard?.bind(pane.identity, session: session.id)
+            }
+        }
+        for session in old.sessions where !next.sessions.contains(where: { $0.id == session.id }) {
+            clipboard?.close(session: session.id)
+        }
     }
 }
 

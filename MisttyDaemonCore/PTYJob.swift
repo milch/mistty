@@ -1,4 +1,5 @@
 import Foundation
+import os
 import MisttyPTY
 import MisttyShared
 
@@ -12,7 +13,8 @@ private extension GridSize {
 public final class PTYJob {
     public let pid: pid_t
     let master: Int32
-    private var closed = false
+    private let released = OSAllocatedUnfairLock(initialState: false)
+    private var closed: Bool { released.withLock { $0 } }
     private var pending = Data()
     var hasPendingInput: Bool { !pending.isEmpty }
     private(set) var writerFailure: POSIXError?
@@ -48,7 +50,7 @@ public final class PTYJob {
     deinit { close() }
 
     public func foregroundGroup() -> pid_t {
-        closed ? -1 : tcgetpgrp(master)
+        released.withLock { [master] closed in closed ? -1 : tcgetpgrp(master) }
     }
 
     func observe(on queue: DispatchQueue, read: @escaping @Sendable () -> Void,
@@ -126,7 +128,7 @@ public final class PTYJob {
     }
 
     func releaseMaster(completion: @escaping @Sendable () -> Void = {}) {
-        closed = true
+        released.withLock { $0 = true }
         reader?.cancel()
         if pending.isEmpty { writer?.resume() }
         writer?.cancel()

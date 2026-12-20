@@ -115,6 +115,21 @@ final class RemoteSurfaceTests: XCTestCase {
         XCTAssertTrue(view.appliedSequences.isEmpty)
     }
 
+    func testPasteIsBoundToLiveSurface() throws {
+        let cursor = cut(), id = UUID(), text = Data("fixture".utf8)
+        try start(cursor, attachment: id)
+        try finish(cursor)
+        XCTAssertFalse(remote.paste(text, from: cursor))
+        try remote.confirmReady(cursor)
+        XCTAssertFalse(remote.paste(text, from: cut()))
+        XCTAssertTrue(remote.paste(text, from: cursor))
+        let sent = try XCTUnwrap(client.frames.last)
+        XCTAssertEqual(try PaneFrame(payload: sent.payload()),
+                       PaneFrame(cursor: cursor, kind: .paste(attachment: id), bytes: text))
+        remote.disconnect()
+        XCTAssertFalse(remote.paste(text, from: cursor))
+    }
+
     func testStaleAndPartialTransfersDoNotEnableInput() throws {
         let cursor = cut()
         try start(cursor)

@@ -90,7 +90,10 @@ final class AgentMonitor {
                     _ = try? model.update(pane, .bell(model.revision + 1))
                 }
             case .title(let value):
-                if let title = TerminalTitle.sanitized(value) { _ = try? model.update(pane, .title(title)) }
+                if let title = TerminalTitle.sanitized(value),
+                   model.state.panes.first(where: { $0.identity == pane })?.processTitle != title {
+                    _ = try? model.update(pane, .title(title))
+                }
             case .pwd(let value):
                 if value.isEmpty {
                     _ = try? model.update(pane, .directory(nil))
@@ -101,7 +104,9 @@ final class AgentMonitor {
                     _ = try? model.update(pane, .directory(URL(filePath: url.path, directoryHint: .isDirectory)))
                 }
             case .progress(let progress):
-                _ = try? model.update(pane, .progress(progress))
+                if model.state.panes.first(where: { $0.identity == pane })?.progress != progress {
+                    _ = try? model.update(pane, .progress(progress))
+                }
             case let .notification(raw, body):
                 guard notificationsEnabled,
                       let current = model.state.panes.first(where: { $0.identity == pane }) else { continue }
@@ -232,7 +237,19 @@ extension WorkspaceService {
     package func focus(_ pane: PaneIdentity?, attachment: UUID) {
         guard handshake.currentAttachment == attachment else { return }
         if let pane, worker(pane) == nil { return }
+        if let old = terminalFocus, old.pane != pane || old.attachment != attachment {
+            worker(old.pane)?.focus(false, attachment: old.attachment)
+        }
+        if let pane { worker(pane)?.focus(true, attachment: attachment) }
+        terminalFocus = pane.map { ($0, attachment) }
         agents.focus(pane, attachment: attachment)
+    }
+
+    package func detached(_ attachment: UUID) {
+        guard let old = terminalFocus, old.attachment == attachment else { return }
+        worker(old.pane)?.focus(false, attachment: attachment)
+        terminalFocus = nil
+        agents.focus(nil, attachment: attachment)
     }
 
     package func review(_ pane: PaneIdentity, through sequence: UInt64, attachment: UUID) {

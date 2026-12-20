@@ -4,6 +4,8 @@ import MisttyShared
 package actor WorkspaceService {
     private let model = WorkspaceModel()
     let handshake: Handshake
+    package nonisolated let clipboard: ClipboardBroker
+    var terminalFocus: (pane: PaneIdentity, attachment: UUID)?
     lazy var agents = AgentMonitor(model: model, handshake: handshake) { [weak self] launch in
         Task { await self?.agentExited(launch) }
     }
@@ -13,12 +15,13 @@ package actor WorkspaceService {
     let launcher: JobLauncher
     let bundleURL: URL
     private(set) var popups: [PopupDefinition]
-    private lazy var registry = PaneRegistry(epoch: epoch, handshake: handshake) { [weak self] pane, event in
+    private lazy var registry = PaneRegistry(epoch: epoch, handshake: handshake, clipboard: clipboard) { [weak self] pane, event in
         Task { await self?.handle(pane, event) }
     }
 
     package init(handshake: Handshake, launcher: JobLauncher, bundleURL: URL) {
         self.handshake = handshake
+        clipboard = ClipboardBroker(handshake: handshake)
         epoch = handshake.epoch
         self.launcher = launcher
         self.bundleURL = bundleURL
@@ -28,6 +31,7 @@ package actor WorkspaceService {
     func reloadConfig() throws {
         do { (popups, notificationsEnabled) = try PopupDefinition.load(home: launcher.home) }
         catch { throw MisttyIPC.error(.operationFailed, "Could not reload config.toml") }
+        clipboard.invalidatePolicy()
         try registry.reloadConfig()
     }
 

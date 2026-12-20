@@ -59,6 +59,7 @@ public struct PaneFrame: Sendable, Equatable {
         case resync(Reason)
         case ready(attachment: UUID, token: UUID)
         case input(attachment: UUID)
+        case paste(attachment: UUID)
         case resize(attachment: UUID, size: GridSize)
     }
 
@@ -83,7 +84,7 @@ public struct PaneFrame: Sendable, Equatable {
         switch kind {
         case .snapshotChunk(let offset):
             valid = offset >= 0 && offset <= Self.maxSnapshot - bytes.count && !bytes.isEmpty
-        case .input, .output:
+        case .input, .paste, .output:
             valid = !bytes.isEmpty
         case .snapshotHeader(_, _, let count):
             valid = (1...Self.maxSnapshot).contains(count) && bytes.isEmpty

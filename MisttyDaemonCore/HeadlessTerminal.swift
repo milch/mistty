@@ -36,6 +36,9 @@ public final class HeadlessTerminal {
     public static let maximumContinuation = 65 * 1024 * 1024
     private let terminal: GhosttyTerminal
     private var effects: [TerminalEffect] = []
+    private var focused = false
+    private var outstandingPastes = 0
+    var clipboard: (ClipboardRequest.Operation, Bool) -> ClipboardDecision = { _, _ in .deny }
     private var replies: [Data] = []
 
     private static func check(_ result: GhosttyResult) throws {
@@ -98,6 +101,7 @@ public final class HeadlessTerminal {
                                             Unmanaged.passUnretained(self).toOpaque()))
         try Self.check(ghostty_terminal_set(handle, GHOSTTY_TERMINAL_OPT_WRITE_PTY,
                                             unsafeBitCast(write, to: UnsafeRawPointer.self)))
+        try installClipboard()
         try Self.check(ghostty_terminal_set(handle, GHOSTTY_TERMINAL_OPT_BELL,
                                             unsafeBitCast(bell, to: UnsafeRawPointer.self)))
         try Self.check(ghostty_terminal_set(handle, GHOSTTY_TERMINAL_OPT_PWD_CHANGED,
@@ -234,5 +238,116 @@ public final class HeadlessTerminal {
             return decoded
         }
         try self.init(owning: handle)
+    }
+}
+
+private extension GhosttyString {
+    var copiedData: Data { ptr.map { Data(bytes: $0, count: len) } ?? Data() }
+}
+
+extension HeadlessTerminal {
+    private func installClipboard() throws {
+        let read: GhosttyTerminalClipboardReadFn = { _, context, request in
+            guard let context, let request, request.pointee.size >= MemoryLayout<GhosttyClipboardRead>.size else { return }
+            let owner = Unmanaged<HeadlessTerminal>.fromOpaque(context).takeUnretainedValue()
+            owner.readClipboard(request)
+        }
+        let write: GhosttyTerminalClipboardWriteFn = { _, context, request in
+            guard let context, let request, request.pointee.size >= MemoryLayout<GhosttyClipboardWrite>.size else { return }
+            let owner = Unmanaged<HeadlessTerminal>.fromOpaque(context).takeUnretainedValue()
+            owner.writeClipboard(request)
+        }
+        try Self.check(ghostty_terminal_set(terminal, GHOSTTY_TERMINAL_OPT_CLIPBOARD_READ,
+                                            unsafeBitCast(read, to: UnsafeRawPointer.self)))
+        try Self.check(ghostty_terminal_set(terminal, GHOSTTY_TERMINAL_OPT_CLIPBOARD_WRITE,
+                                            unsafeBitCast(write, to: UnsafeRawPointer.self)))
+        var maximum = ClipboardRequest.maxBytes
+        try Self.check(ghostty_terminal_set(terminal, GHOSTTY_TERMINAL_OPT_CLIPBOARD_WRITE_MAX_BYTES, &maximum))
+    }
+
+    private func writeClipboard(_ request: UnsafePointer<GhosttyClipboardWrite>) {
+        let write = request.pointee
+        var reply = GhosttyClipboardWriteReply()
+        reply.size = MemoryLayout<GhosttyClipboardWriteReply>.size
+        reply.result = GHOSTTY_CLIPBOARD_WRITE_RESULT_DENIED
+        defer { write.reply?(request, &reply) }
+        guard write.location == GHOSTTY_CLIPBOARD_LOCATION_STANDARD else { return }
+        let items = UnsafeBufferPointer(start: write.contents, count: write.contents_len)
+        let textTypes = ["text/plain;charset=utf-8", "UTF8_STRING", "TEXT", "STRING"]
+        let text = items.first { $0.mime.copied == "text/plain" } ?? items.first { textTypes.contains($0.mime.copied) }
+        guard let text, text.data.len <= ClipboardRequest.maxBytes,
+              case .allow = clipboard(.write(text.data.copiedData), false) else { return }
+        reply.result = GHOSTTY_CLIPBOARD_WRITE_RESULT_SUCCESS
+    }
+
+    private func readClipboard(_ request: UnsafePointer<GhosttyClipboardRead>) {
+        let read = request.pointee
+        var reply = GhosttyClipboardReadReply()
+        reply.size = MemoryLayout<GhosttyClipboardReadReply>.size
+        reply.result = GHOSTTY_CLIPBOARD_READ_RESULT_DENIED
+        let requested = UnsafeBufferPointer(start: read.mimes, count: read.mimes_len)
+        let text = requested.contains { $0.copied == "text/plain" }
+        let granted = read.granted && outstandingPastes == 1
+        if read.granted, outstandingPastes > 0 { outstandingPastes -= 1 }
+        guard read.location == GHOSTTY_CLIPBOARD_LOCATION_STANDARD, text || read.list,
+              case let .allow(payload, available, _) = clipboard(.read(text: text, list: read.list), granted)
+        else { read.reply?(request, &reply); return }
+        reply.result = GHOSTTY_CLIPBOARD_READ_RESULT_SUCCESS
+        withTextMime { mime in
+            (payload ?? Data()).withUnsafeBytes { bytes in
+                let data = GhosttyString(ptr: bytes.bindMemory(to: UInt8.self).baseAddress, len: bytes.count)
+                var item = GhosttyClipboardContent(mime: mime.pointee, data: data)
+                withUnsafePointer(to: &item) { item in
+                    if text && payload != nil { reply.contents = item; reply.contents_len = 1 }
+                    if read.list && available { reply.available = mime; reply.available_len = 1 }
+                    read.reply?(request, &reply)
+                }
+            }
+        }
+    }
+
+    private func withTextMime<T>(_ body: (UnsafePointer<GhosttyString>) throws -> T) rethrows -> T {
+        try "text/plain".utf8CString.withUnsafeBytes { bytes in
+            var mime = GhosttyString(ptr: bytes.bindMemory(to: UInt8.self).baseAddress, len: bytes.count - 1)
+            return try withUnsafePointer(to: &mime, body)
+        }
+    }
+
+    private func mode(_ value: UInt16) -> Bool {
+        var mode = GhosttyTerminalModeConfig(mode: ghostty_mode_new(value, false), value: false)
+        return ghostty_terminal_get(terminal, GHOSTTY_TERMINAL_DATA_MODE, &mode) == GHOSTTY_SUCCESS && mode.value
+    }
+
+    func focus(_ focused: Bool) {
+        guard self.focused != focused else { return }
+        self.focused = focused
+        if mode(1004) { replies.append(Data((focused ? "\u{1B}[I" : "\u{1B}[O").utf8)) }
+    }
+
+    func paste(_ text: Data) throws -> Bool {
+        guard !text.isEmpty, text.count <= ClipboardRequest.maxBytes else { throw Failure.invalidConfiguration }
+        var written = false
+        try withTextMime { mime in
+            try text.withUnsafeBytes { bytes in
+                var data = GhosttyString(ptr: bytes.bindMemory(to: UInt8.self).baseAddress, len: bytes.count)
+                try withUnsafeMutablePointer(to: &data) { pointer in
+                    var paste = GhosttyPaste()
+                    paste.size = MemoryLayout<GhosttyPaste>.size
+                    paste.location = GHOSTTY_CLIPBOARD_LOCATION_STANDARD
+                    paste.source = GHOSTTY_PASTE_SOURCE_CLIPBOARD
+                    paste.mimes = mime
+                    paste.mimes_len = 1
+                    paste.reader = GhosttyMimeReader(read: { context, _, writer in
+                        guard let value = context?.assumingMemoryBound(to: GhosttyString.self).pointee else { return false }
+                        return writer.write?(writer.userdata, value.ptr, value.len) == true
+                    }, userdata: UnsafeMutableRawPointer(pointer))
+                    paste.allow_unsafe = true
+                    try Self.check(ghostty_terminal_paste(terminal, &paste, &written))
+                }
+            }
+        }
+        guard written, mode(5522) else { return false }
+        outstandingPastes += 1
+        return outstandingPastes == 1
     }
 }

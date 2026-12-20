@@ -7,6 +7,7 @@ public final class AttachmentServer: Sendable {
     private let owner: SocketOwner
     private let handshake: Handshake
     private let session: Session
+    private let workspace: WorkspaceService?
     private let cli: @Sendable (Int32) -> Void
 
     public convenience init(paths: DaemonPaths, handshake: Handshake = Handshake(),
@@ -17,7 +18,7 @@ public final class AttachmentServer: Sendable {
 
     package convenience init(paths: DaemonPaths, handshake: Handshake, cli: CLIService,
                              session: @escaping Session) throws {
-        try self.init(paths: paths, handshake: handshake, cli: { fd in
+        try self.init(owner: SocketOwner.acquire(paths: paths), handshake: handshake, workspace: cli.workspace, cli: { fd in
             CLIRequest.serve(fd, timeoutMessage: "Daemon did not respond within 10s") { request, reply in
                 Task {
                     do { reply(try await cli.handle(request), nil) }
@@ -27,9 +28,11 @@ public final class AttachmentServer: Sendable {
         }, session: session)
     }
 
-    private init(owner: SocketOwner, handshake: Handshake, cli: @escaping @Sendable (Int32) -> Void,
+    private init(owner: SocketOwner, handshake: Handshake, workspace: WorkspaceService? = nil,
+                 cli: @escaping @Sendable (Int32) -> Void,
                  session: @escaping Session) {
         self.owner = owner
+        self.workspace = workspace
         self.handshake = handshake
         self.cli = cli
         self.session = session
@@ -74,7 +77,11 @@ public final class AttachmentServer: Sendable {
         do { result = .success(try handshake.negotiate(hello)) }
         catch { result = .failure(error) }
         defer {
-            if case .success(let welcome) = result, let id = welcome.attachment { handshake.revoke(id) }
+            if case .success(let welcome) = result, let id = welcome.attachment {
+                workspace?.clipboard.cancel(attachment: id)
+                handshake.revoke(id)
+                if let workspace { Task { await workspace.detached(id) } }
+            }
         }
         guard let response = try? JSONEncoder().encode(Handshake.Reply(result)),
               UnixSocket.sendFrame(fd: fd, payload: response),

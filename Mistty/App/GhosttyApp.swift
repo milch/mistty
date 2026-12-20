@@ -195,13 +195,21 @@ private let readClipboardCallback: ghostty_runtime_read_clipboard_cb = {
   guard let surface = view.surface, location != GHOSTTY_CLIPBOARD_PRIMARY else {
     return GHOSTTY_CLIPBOARD_READ_UNSUPPORTED
   }
+  if view.isRemoteSurface && !Thread.isMainThread { return GHOSTTY_CLIPBOARD_READ_UNSUPPORTED }
   guard
     let payload = GhosttyClipboard.payload(
       requested: GhosttyClipboard.strings(mimes, count: mimesLen),
       list: list,
       pasteboardText: NSPasteboard.general.string(forType: .string))
   else { return GHOSTTY_CLIPBOARD_READ_UNAVAILABLE }
-  GhosttyClipboard.complete(surface, payload: payload, state: state, confirmed: false)
+  if view.isRemoteSurface {
+    ghostty_surface_deny_clipboard_request(surface, state)
+    MainActor.assumeIsolated {
+      if let data = payload.contents.first?.data { view.remotePaste?(data) }
+    }
+  } else {
+    GhosttyClipboard.complete(surface, payload: payload, state: state, confirmed: false)
+  }
   return GHOSTTY_CLIPBOARD_READ_STARTED
 }
 
@@ -286,6 +294,7 @@ private let confirmReadClipboardCallback: ghostty_runtime_confirm_read_clipboard
 /// NUL-terminated); other representations are ignored.
 private let writeClipboardCallback: ghostty_runtime_write_clipboard_cb = {
   userdata, location, content, count, confirm in
+  if let userdata, Unmanaged<TerminalSurfaceView>.fromOpaque(userdata).takeUnretainedValue().isRemoteSurface { return }
   guard let text = GhosttyClipboard.text(in: GhosttyClipboard.contents(content, count: count))
   else { return }
   let pasteboard = NSPasteboard.general

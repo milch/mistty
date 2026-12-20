@@ -11,6 +11,10 @@ public final class PaneWorker: @unchecked Sendable {
     private let queue = DispatchQueue(label: "misttyd.pane")
     private let notifications = DispatchQueue(label: "misttyd.pane.notifications")
     private let handshake: Handshake?
+    private let clipboard: ClipboardBroker?
+    private let incoming = OSAllocatedUnfairLock(initialState: 4 * 1024 * 1024)
+    private var outputAttachment: UUID?
+    private var focusAttachment: UUID?
     private let effects = OSAllocatedUnfairLock(initialState: [ScopedEffect]())
     private let onEffects: @Sendable () -> Void
     private let terminal: HeadlessTerminal
@@ -37,12 +41,15 @@ public final class PaneWorker: @unchecked Sendable {
 
     public init(argv: [String], cwd: URL, env: [String: String], size: GridSize,
                 epoch: UUID = UUID(), identity: PaneIdentity = PaneIdentity(id: 1, instance: UUID()),
-                handshake: Handshake? = nil,
+                handshake: Handshake? = nil, clipboard: ClipboardBroker? = nil,
+                initialBytes: Data = Data(), configRevision: UInt64 = 0,
                 onEffects: @escaping @Sendable () -> Void = {},
                 onDismiss: (@Sendable () -> Void)? = nil,
                 onWriterFailure: @escaping @Sendable (POSIXError) -> Void = { _ in },
                 onExit: @escaping @Sendable (Int32) -> Void) throws {
         self.handshake = handshake
+        self.clipboard = clipboard
+        self.configRevision = configRevision
         self.onEffects = onEffects
         self.epoch = epoch
         self.identity = identity
@@ -53,19 +60,66 @@ public final class PaneWorker: @unchecked Sendable {
         self.onWriterFailure = onWriterFailure
         self.onExit = onExit
         process = DispatchSource.makeProcessSource(identifier: job.pid, eventMask: .exit, queue: queue)
-        queue.sync {
+        terminal.clipboard = { [weak self] operation, granted in
+            guard let self, let clipboard = self.clipboard else { return .deny }
+            return clipboard.handle(operation, pane: self.identity, attachment: self.outputAttachment,
+                                    granted: granted) { ClipboardProcess(group: self.foregroundGroup()) }
+        }
+        try queue.sync {
             job.observe(on: queue, read: { [weak self] in self?.drain() },
                         writable: { [weak self] in self?.flush() })
             process.setEventHandler { [weak self] in self?.finish(terminate: false) }
             process.activate()
+            if !initialBytes.isEmpty {
+                do { try writeInput(initialBytes) }
+                catch { finish(terminate: true); throw error }
+            }
             finish(terminate: false)
         }
     }
 
     deinit { process.cancel() }
 
-    public func foregroundGroup() -> pid_t { queue.sync { job.foregroundGroup() } }
-    func gridText() throws -> String { try queue.sync { try terminal.gridText(size: size) } }
+    public func foregroundGroup() -> pid_t { job.foregroundGroup() }
+
+    func gridText() async throws -> String {
+        try await withCheckedThrowingContinuation { continuation in
+            queue.async { [self] in
+                continuation.resume(with: Result { try terminal.gridText(size: size) })
+            }
+        }
+    }
+
+    package func enqueueInput(_ bytes: Data) async throws {
+        let deadline = ContinuousClock.now + .seconds(9)
+        try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Void, Error>) in
+            queue.async { [self] in
+                continuation.resume(with: Result {
+                    guard ContinuousClock.now < deadline else { throw POSIXError(.ETIMEDOUT) }
+                    try writeInput(bytes)
+                })
+            }
+        }
+    }
+
+    func reload(_ revision: UInt64) {
+        queue.async { [self] in try? applyEvent(.policy(revision: revision)) }
+    }
+
+    package func focus(_ focused: Bool, attachment: UUID) {
+        queue.async { [self] in
+            if focused {
+                guard handshake?.currentAttachment == attachment else { return }
+                focusAttachment = attachment
+            } else {
+                guard focusAttachment == attachment else { return }
+                focusAttachment = nil
+            }
+            terminal.focus(focused)
+            sendReplies()
+        }
+    }
+
     public func text() throws -> String { try queue.sync { try terminal.text() } }
     public func write(_ data: Data) throws {
         try queue.sync { try writeInput(data) }
@@ -124,20 +178,41 @@ public final class PaneWorker: @unchecked Sendable {
     }
 
     public func unsubscribe(_ stream: PaneSubscription) {
-        queue.sync {
-            stream.stop()
+        stream.stop()
+        queue.async { [self] in
             if subscription === stream { subscription = nil }
         }
     }
 
-    func receive(_ frame: PaneFrame, from stream: PaneSubscription, attachment: UUID) throws {
-        try queue.sync {
-            guard subscription === stream, stream.accepts(frame, attachment: attachment) else { return }
-            switch frame.kind {
-            case .input: try writeInput(frame.bytes)
-            case .resize(_, let grid): try applyEvent(.geometry(grid))
-            default: break
-            }
+    package func receive(_ frame: PaneFrame, from stream: PaneSubscription, attachment: UUID) throws {
+        let cost = frame.bytes.count + 512
+        guard incoming.withLock({ budget in
+            guard cost <= budget else { return false }
+            budget -= cost
+            return true
+        }) else { throw POSIXError(.ENOBUFS) }
+        queue.async { [self] in
+            defer { incoming.withLock { $0 += cost } }
+            guard handshake == nil || handshake?.currentAttachment == attachment,
+                  subscription === stream, stream.accepts(frame, attachment: attachment) else { return }
+            do {
+                switch frame.kind {
+                case .input: try writeInput(frame.bytes)
+                case .paste: try paste(frame.bytes, attachment: attachment)
+                case .resize(_, let grid): try applyEvent(.geometry(grid))
+                default: break
+                }
+            } catch { stream.stop(.writerFailure) }
+        }
+    }
+
+    private func paste(_ bytes: Data, attachment: UUID) throws {
+        clipboard?.forgetPaste(identity)
+        let process = ClipboardProcess(group: foregroundGroup())
+        let granted = try terminal.paste(bytes)
+        sendReplies()
+        if granted, failedWrite == nil, let process {
+            clipboard?.rememberPaste(bytes, pane: identity, attachment: attachment, process: process)
         }
     }
 
@@ -176,7 +251,9 @@ public final class PaneWorker: @unchecked Sendable {
         case .output(let data):
             guard !data.isEmpty else { return }
             let attachment = handshake?.currentAttachment
+            outputAttachment = attachment
             terminal.feed(data)
+            outputAttachment = nil
             publish(terminal.drainEffects(), attachment: attachment)
         case .geometry(let grid):
             guard !finished || onDismiss != nil else { throw POSIXError(.EBADF) }
@@ -184,6 +261,7 @@ public final class PaneWorker: @unchecked Sendable {
                   Int(grid.columns) * Int(grid.rows) <= 1_048_576,
                   grid.pixelWidth <= UInt16.max, grid.pixelHeight <= UInt16.max
             else { throw HeadlessTerminal.Failure.invalidConfiguration }
+            guard grid != size else { return }
             try terminal.resize(grid)
             do {
                 if !finished { try job.resize(grid) }
@@ -202,6 +280,7 @@ public final class PaneWorker: @unchecked Sendable {
     }
 
     public func close() {
+        clipboard?.bind(identity, session: nil)
         queue.sync {
             onDismiss = nil
             finish(terminate: true)
@@ -220,6 +299,7 @@ public final class PaneWorker: @unchecked Sendable {
     private func finish(terminate: Bool) {
         guard !finished, let status = job.reap(terminate: terminate) else { return }
         finished = true
+        clipboard?.bind(identity, session: nil)
         process.cancel()
         drain()
         if !terminate, onDismiss != nil {

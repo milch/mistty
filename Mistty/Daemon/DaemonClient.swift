@@ -1,3 +1,4 @@
+import AppKit
 import Darwin
 import Foundation
 import MisttyShared
@@ -6,6 +7,7 @@ import os
 @MainActor
 final class DaemonClient {
     private var connection: Connection?
+    var clipboard: Clipboard?
     private(set) var cursor: PaneCursor?
     private var subscribed = false
     private var attempt: UUID?
@@ -49,13 +51,15 @@ final class DaemonClient {
 
     func disconnect() {
         attempt = nil
+        clipboard?.disconnect()
+        clipboard = nil
         connection?.disconnect()
         connection = nil
         cursor = nil
         subscribed = false
     }
 
-    isolated deinit { connection?.disconnect() }
+    isolated deinit { disconnect() }
 }
 
 private final class Connection: Sendable {
@@ -212,6 +216,140 @@ private final class Connection: Sendable {
             DispatchQueue.global().async { [socket] in
                 shutdown(socket.fileDescriptor, SHUT_RDWR)
             }
+        }
+    }
+}
+
+extension DaemonClient {
+    @MainActor
+    final class Clipboard {
+        typealias Choice = ClipboardPermissionCoordinator.Choice
+        typealias Prompt = (ClipboardRequest, @escaping (Choice) -> Void) -> NSWindow?
+
+        private struct Pending {
+            let request: ClipboardRequest
+            var sheet: NSWindow?
+            var choice: Choice?
+        }
+
+        private let attachment: UUID
+        private let coordinator = ClipboardPermissionCoordinator()
+        private var pending: [UUID: Pending] = [:]
+        private var connected = true
+        private let config: () -> MisttyConfig
+        private let read: () -> String?
+        private let write: (String) -> Void
+        private let prompt: Prompt
+        private let reply: (ClipboardReply) -> Void
+
+        init(attachment: UUID, config: @escaping () -> MisttyConfig = { MisttyConfig.current },
+             read: @escaping () -> String? = { NSPasteboard.general.string(forType: .string) },
+             write: @escaping (String) -> Void = {
+                 NSPasteboard.general.clearContents()
+                 NSPasteboard.general.setString($0, forType: .string)
+             },
+             prompt: @escaping Prompt, reply: @escaping (ClipboardReply) -> Void) {
+            self.attachment = attachment
+            self.config = config
+            self.read = read
+            self.write = write
+            self.prompt = prompt
+            self.reply = reply
+        }
+
+        convenience init(attachment: UUID, window: @escaping (PaneIdentity) -> NSWindow?,
+                         reply: @escaping (ClipboardReply) -> Void) {
+            self.init(attachment: attachment, prompt: { request, complete in
+                guard let target = window(request.key.pane), target.attachedSheet == nil else {
+                    complete(.denyOnce)
+                    return nil
+                }
+                return ClipboardPermissionCoordinator.shared.presentPrompt(
+                    executable: request.key.process.executable, on: target, completion: complete)
+            }, reply: reply)
+        }
+
+        func receive(_ event: ClipboardEvent) {
+            guard connected else { return }
+            switch event {
+            case .request(let request):
+                let key = request.key
+                guard key.attachment == attachment, pending[key.id] == nil else { return }
+                guard pending.count < 32 else { reply(ClipboardReply(request, .deny)); return }
+                pending[key.id] = Pending(request: request)
+                if case .write(let bytes) = request.operation {
+                    answer(request, bytes.count <= ClipboardRequest.maxBytes ? .allowOnce : .denyOnce)
+                    return
+                }
+                switch policy(key) {
+                case .allow: answer(request, .allowOnce)
+                case .deny: answer(request, .denyOnce)
+                case .prompt:
+                    let sheet = prompt(request) { [weak self] choice in
+                        guard let self else { return }
+                        self.answer(request, self.policy(key) == .deny ? .denyOnce : choice)
+                    }
+                    pending[key.id]?.sheet = sheet
+                }
+            case .finished(let key, let accepted):
+                finish(key, accepted: accepted)
+            case .closed(let id, let session):
+                guard id == attachment else { return }
+                for item in pending.values where item.request.key.session == session {
+                    finish(item.request.key, accepted: false)
+                }
+                coordinator.clearSession(session)
+            }
+        }
+
+        private func policy(_ key: ClipboardRequest.Key) -> ClipboardReadMode {
+            coordinator.decision(forExecutable: key.process.executable, sessionID: key.session, config: config())
+        }
+
+        private func answer(_ request: ClipboardRequest, _ choice: Choice) {
+            let id = request.key.id
+            guard connected, let item = pending[id], item.choice == nil else { return }
+            pending[id]?.choice = choice
+            let persistence: ClipboardDecision.Persistence
+            switch choice {
+            case .denyOnce, .denyAlways:
+                reply(ClipboardReply(request, .deny, persistDenial: choice == .denyAlways))
+                return
+            case .allowOnce: persistence = .once
+            case .allowAlways: persistence = .always
+            case .allowSession: persistence = .session
+            }
+            var data: Data?
+            var available = false
+            if case .read(let text, let list) = request.operation {
+                if let value = read(), !value.isEmpty {
+                    available = list
+                    if text, value.utf8.count <= ClipboardRequest.maxBytes { data = Data(value.utf8) }
+                }
+                if data == nil && !list {
+                    pending[id]?.choice = .denyOnce
+                    reply(ClipboardReply(request, .deny))
+                    return
+                }
+            }
+            reply(ClipboardReply(request, .allow(text: data, available: available, persistence: persistence)))
+        }
+
+        private func finish(_ key: ClipboardRequest.Key, accepted: Bool) {
+            guard pending[key.id]?.request.key == key, let item = pending.removeValue(forKey: key.id) else { return }
+            if let sheet = item.sheet { sheet.sheetParent?.endSheet(sheet) }
+            guard accepted, let choice = item.choice else { return }
+            let result = coordinator.applyChoice(choice, executable: key.process.executable, sessionID: key.session)
+            if let rule = result.persist { coordinator.persist(rule) }
+            if case .write(let bytes) = item.request.operation, result.allowed {
+                write(String(decoding: bytes, as: UTF8.self))
+            }
+        }
+
+        func disconnect() {
+            connected = false
+            for item in pending.values { finish(item.request.key, accepted: false) }
+            coordinator.clearOverrides()
         }
     }
 }

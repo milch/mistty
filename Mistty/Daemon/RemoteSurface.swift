@@ -52,6 +52,13 @@ final class RemoteSurface {
         phase = .header
     }
 
+    @discardableResult
+    func paste(_ text: Data, from cursor: PaneCursor) -> Bool {
+        guard case .live = phase, let attachment, let send, cursor == cut,
+              !text.isEmpty, text.count <= ClipboardRequest.maxBytes else { return false }
+        return send(PaneFrame(cursor: cursor, kind: .paste(attachment: attachment), bytes: text))
+    }
+
     func disconnect() {
         phase = .disconnected
         send = nil

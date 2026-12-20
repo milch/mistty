@@ -146,12 +146,15 @@ final class TerminalSurfaceView: NSView {
   /// since `deinit` (and its `removeObserver`) never run.
   private var screenChangeObserver: NSObjectProtocol?
 
+  nonisolated let isRemoteSurface: Bool
   private(set) var remote: NativeRemoteSurface?
+  var remotePaste: ((Data) -> Void)?
 
   init?(
     remoteApp: ghostty_app_t, frame: NSRect, scale: CGFloat, snapshot: SnapshotCut,
     write: @escaping @MainActor (Data) -> Void, geometry: @escaping @MainActor (GridSize) -> Void
   ) {
+    isRemoteSurface = true
     configuredPaddingX = Self.ghosttyDefaultPadding
     configuredPaddingY = Self.ghosttyDefaultPadding
     configuredPaddingBalance = false
@@ -187,6 +190,7 @@ final class TerminalSurfaceView: NSView {
     execInitialInput: Bool = true,
     waitAfterCommand: Bool = false
   ) {
+    isRemoteSurface = false
     // Use the shared launch-time parse so init doesn't re-read config.toml
     // per pane and stays consistent with the lines sent to libghostty.
     let ui = MisttyConfig.current.ui
@@ -341,6 +345,7 @@ final class TerminalSurfaceView: NSView {
     guard let surface else { return }
     self.surface = nil
     if remote != nil {
+      remotePaste = nil
       remote = nil
     } else {
       ghostty_surface_free(surface)

@@ -87,7 +87,7 @@ public final class PaneSubscription: @unchecked Sendable {
         case .ready(let id, let ack) where id == attachment && ack == token && snapshot == nil:
             ready = true
             return true
-        case .input(let id), .resize(let id, _):
+        case .input(let id), .paste(let id), .resize(let id, _):
             return ready && id == attachment
         default:
             return false
