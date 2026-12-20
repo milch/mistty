@@ -1,0 +1,113 @@
+import Foundation
+import MisttyShared
+
+@MainActor
+final class WorkspaceReplica {
+    private struct Pending {
+        let command: WorkspaceCommand
+        let completion: (Result<Void, Error>) -> Void
+    }
+
+    private(set) var state = WorkspaceState()
+    private(set) var revision: UInt64 = 0
+    private(set) var isReady = false
+    var isAttached: Bool { write != nil }
+    var onChange: ((WorkspaceState) -> Void)?
+    var onDisconnect: (() -> Void)?
+    var onBanner: ((PaneIdentity) -> Void)?
+
+    private var write: ((GUIControl) -> Bool)?
+    private var queue: [Pending] = []
+    private var inFlight: UUID?
+
+    func attach(_ snapshot: WorkspaceChange, write: @escaping (GUIControl) -> Bool) throws {
+        guard self.write == nil else { throw POSIXError(.EISCONN) }
+        self.write = write
+        try replace(snapshot)
+    }
+
+    func replace(_ snapshot: WorkspaceChange) throws {
+        guard write != nil, !isReady, snapshot.commandID == nil, snapshot.liveBanner == nil else {
+            throw POSIXError(.EPROTO)
+        }
+        isReady = true
+        revision = snapshot.revision
+        state = snapshot.state
+        onChange?(state)
+    }
+
+    func apply(_ change: WorkspaceChange) throws {
+        guard isReady else { return }
+        guard revision < .max, change.revision == revision + 1 else {
+            try resync(WorkspaceError.staleRevision(current: change.revision))
+            return
+        }
+        var accepted: Pending?
+        if let id = change.commandID {
+            guard id == inFlight else { throw POSIXError(.EPROTO) }
+            accepted = queue.removeFirst()
+            inFlight = nil
+        }
+        revision = change.revision
+        state = change.state
+        onChange?(state)
+        if let pane = change.liveBanner { onBanner?(pane) }
+        accepted?.completion(.success(()))
+        startNext()
+    }
+
+    func reject(_ id: UUID, error: WorkspaceError) throws {
+        guard isReady else { return }
+        guard inFlight == id else { throw POSIXError(.EPROTO) }
+        if case .staleRevision = error {
+            try resync(error)
+        } else {
+            inFlight = nil
+            let rejected = queue.removeFirst()
+            rejected.completion(.failure(error))
+            startNext()
+        }
+    }
+
+    private func resync(_ error: Error) throws {
+        isReady = false
+        failPending(error)
+        guard write?(.resync) == true else { throw POSIXError(.ECONNRESET) }
+    }
+
+    func enqueue(_ command: WorkspaceCommand, completion: @escaping (Result<Void, Error>) -> Void = { _ in }) {
+        guard isReady else { completion(.failure(POSIXError(.ENOTCONN))); return }
+        guard queue.count < 64 else { completion(.failure(POSIXError(.ENOBUFS))); return }
+        queue.append(Pending(command: command, completion: completion))
+        startNext()
+    }
+
+    func send(_ command: WorkspaceCommand) async throws {
+        try Task.checkCancellation()
+        try await withCheckedThrowingContinuation { continuation in
+            enqueue(command) { continuation.resume(with: $0) }
+        }
+    }
+
+    private func startNext() {
+        guard isReady, inFlight == nil, let next = queue.first else { return }
+        let request = WorkspaceRequest(id: UUID(), baseRevision: revision, command: next.command)
+        inFlight = request.id
+        if write?(.command(request)) != true { disconnect() }
+    }
+
+    private func failPending(_ error: Error) {
+        let pending = queue
+        queue.removeAll()
+        inFlight = nil
+        for item in pending { item.completion(.failure(error)) }
+    }
+
+    func disconnect() {
+        guard write != nil else { return }
+        write = nil
+        isReady = false
+        failPending(POSIXError(.ECONNRESET))
+        onDisconnect?()
+    }
+}

@@ -69,7 +69,7 @@ package enum WorkspaceCommand: Codable, Equatable, Sendable {
     case closePopup(Int)
 }
 
-package enum WorkspaceError: Error, Equatable {
+package enum WorkspaceError: Error, Codable, Equatable {
     case staleRevision(current: UInt64)
     case stalePane
     case notFound

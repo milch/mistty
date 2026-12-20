@@ -6,14 +6,84 @@ import os
 
 @MainActor
 final class DaemonClient {
+    private typealias Channel = AttachmentChannel<GUIControl, DaemonControl>
+    private var channel: Channel?
+    private var replica: WorkspaceReplica?
     private var connection: Connection?
     var clipboard: Clipboard?
     private(set) var cursor: PaneCursor?
     private var subscribed = false
     private var attempt: UUID?
 
+    func attach(welcome: Welcome, connection: FileHandle, replica: WorkspaceReplica) async throws {
+        guard channel == nil, self.connection == nil, attempt == nil,
+              welcome.attachment != nil, welcome.version == 1, welcome.codec == Handshake.codec,
+              !replica.isAttached else {
+            throw RemoteSurface.Failure.invalidStream
+        }
+        let channel = try Channel(socket: connection)
+        self.channel = channel
+        do {
+            let frame = try await Self.next(channel, deadline: .now() + 10)
+            try Task.checkCancellation()
+            guard self.channel === channel, case .control(.snapshot(let initial)) = frame else {
+                throw RemoteSurface.Failure.invalidStream
+            }
+            self.replica = replica
+            try replica.attach(initial) { control in
+                guard channel.enqueue(.control(control)) else {
+                    channel.disconnect()
+                    return false
+                }
+                return true
+            }
+        } catch {
+            if self.channel === channel { disconnect() }
+            throw error
+        }
+        Task { [weak self] in
+            do {
+                while true {
+                    let frame = try await Self.next(channel)
+                    guard let self, self.channel === channel else { return }
+                    try receive(frame, replica: replica)
+                }
+            } catch {
+                if self?.channel === channel { self?.disconnect() }
+            }
+        }
+    }
+
+    private static func next(_ channel: Channel, deadline: DispatchTime? = nil) async throws -> AttachmentFrame<DaemonControl> {
+        try await withTaskCancellationHandler {
+            try await withCheckedThrowingContinuation { continuation in
+                DispatchQueue.global().async {
+                    continuation.resume(with: Result { try channel.read(deadline: deadline) })
+                }
+            }
+        } onCancel: {
+            channel.disconnect()
+        }
+    }
+
+    private func receive(_ frame: AttachmentFrame<DaemonControl>, replica: WorkspaceReplica) throws {
+        switch frame {
+        case .control(.snapshot(let snapshot)): try replica.replace(snapshot)
+        case .control(.change(let change)): try replica.apply(change)
+        case .control(.rejected(let id, let error)): try replica.reject(id, error: error)
+        case .control(.clipboard(let event)):
+            if let clipboard { clipboard.receive(event) }
+            else if case .request(let request) = event {
+                guard channel?.enqueue(.control(.clipboard(ClipboardReply(request, .deny)))) == true else {
+                    throw RemoteSurface.Failure.disconnected
+                }
+            }
+        case .pane: throw RemoteSurface.Failure.invalidStream
+        }
+    }
+
     func attach(paths: DaemonPaths) async throws -> Welcome {
-        guard connection == nil, attempt == nil else { throw RemoteSurface.Failure.invalidStream }
+        guard channel == nil, connection == nil, attempt == nil else { throw RemoteSurface.Failure.invalidStream }
         let token = UUID()
         attempt = token
         defer { if attempt == token { attempt = nil } }
@@ -57,6 +127,11 @@ final class DaemonClient {
         connection = nil
         cursor = nil
         subscribed = false
+        channel?.disconnect()
+        channel = nil
+        let old = replica
+        replica = nil
+        old?.disconnect()
     }
 
     isolated deinit { disconnect() }

@@ -29,6 +29,7 @@ package enum WorkspacePaneUpdate: Sendable {
 package final class WorkspaceModel {
     private var workspace = WorkspaceDraft()
     private var listeners: [UUID: AsyncStream<WorkspaceChange>.Continuation] = [:]
+    package private(set) var commandRevision: UInt64 = 0
     package private(set) var revision: UInt64 = 0
     package var state: WorkspaceState { workspace.state }
 
@@ -51,7 +52,7 @@ package final class WorkspaceModel {
         next.nextTab = (next.state.tabs.map(\.id).max() ?? 0) + 1
         next.nextPane = (next.state.panes.map(\.id).max() ?? 0) + 1
         try prepare(next.state)
-        _ = publish(next, id: nil)
+        commandRevision = publish(next, id: nil).revision
     }
 
     deinit {
@@ -123,7 +124,9 @@ package final class WorkspaceModel {
         var next = workspace
         try next.apply(command, capture: capture, home: home, sequence: revision + 1)
         try prepare(state, next.state)
-        return publish(next, id: id)
+        let change = publish(next, id: id)
+        commandRevision = change.revision
+        return change
     }
 
     @discardableResult

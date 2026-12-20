@@ -92,8 +92,8 @@ enum MisttyDaemon {
         }
         try clearStaleEndpoints()
         let server = try AttachmentServer(owner: owner, handshake: handshake, cli: CLIService(workspace: workspace)) {
-            fd, _ in
-            _ = UnixSocket.readExact(fd: fd, count: 1)
+            fd, welcome in
+            WorkspaceSessionTransport.serve(fd, welcome: welcome, workspace: workspace)
         }
         try server.run(ready: ready)
     }

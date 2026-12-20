@@ -201,6 +201,14 @@ package actor WorkspaceService {
     package var state: WorkspaceState { model.state }
     package var revision: UInt64 { model.revision }
 
+    func execute(_ request: WorkspaceRequest, attachment: UUID) throws {
+        guard handshake.currentAttachment == attachment else { throw WorkspaceError.invalidOperation }
+        guard (model.commandRevision...revision).contains(request.baseRevision) else {
+            throw WorkspaceError.staleRevision(current: revision)
+        }
+        _ = try execute(WorkspaceRequest(id: request.id, baseRevision: revision, command: request.command))
+    }
+
     package func execute(_ request: WorkspaceRequest) throws -> WorkspaceChange {
         guard !stopping else { throw WorkspaceError.invalidOperation }
         return try model.execute(request, capture: capture) { try prepare(request.command, from: $0, to: $1) }
