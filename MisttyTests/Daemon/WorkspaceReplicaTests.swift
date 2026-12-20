@@ -85,6 +85,58 @@ final class WorkspaceReplicaTests: XCTestCase {
     XCTAssertEqual(accepted, status)
   }
 
+  func testDelayedFocusAcknowledgementPreservesLatestWindow() async throws {
+    let model = WorkspaceModel(home: directory)
+    try model.generated(.createWindow())
+    let initial = try model.generated(.createWindow())
+    let replica = WorkspaceReplica()
+    var presented: [NSWindow] = []
+    let coordinator = WindowCoordinator(replica: replica, config: ConfigStore()) { window, key in
+      if key { presented.append(window) }
+    }
+    defer { coordinator.quit() }
+    var commands: [WorkspaceRequest] = []
+    func send(_ control: GUIControl) -> Bool {
+      if case .command(let request) = control { commands.append(request) }
+      return true
+    }
+    try replica.attach(initial, write: send)
+    let a = try XCTUnwrap(coordinator.store.trackedNSWindow(byId: 2)?.window)
+    let b = try XCTUnwrap(coordinator.store.trackedNSWindow(byId: 1)?.window)
+    func select(_ window: NSWindow) {
+      coordinator.windowDidBecomeKey(Notification(name: NSWindow.didBecomeKeyNotification, object: window))
+    }
+    XCTAssertEqual(presented, [a])
+    presented.removeAll()
+    select(b)
+    select(a)
+    XCTAssertEqual(commands.map(\.command), [.focusWindow(1)])
+    try replica.apply(model.execute(XCTUnwrap(commands.first)))
+    XCTAssertFalse(presented.contains(b))
+    XCTAssertEqual(commands.map(\.command), [.focusWindow(1), .focusWindow(2)])
+    try replica.apply(model.execute(XCTUnwrap(commands.dropFirst().first)))
+    XCTAssertEqual(model.state.activeWindowID, 2)
+    XCTAssertFalse(presented.contains(b))
+
+    select(b)
+    presented.removeAll()
+    try replica.reject(XCTUnwrap(commands.last).id, error: .invalidOperation)
+    XCTAssertEqual(presented, [a])
+    presented.removeAll()
+    select(b)
+    XCTAssertEqual(commands.count, 4)
+    replica.disconnect()
+    try replica.attach(WorkspaceChange(revision: model.revision, commandID: nil, state: model.state), write: send)
+    XCTAssertEqual(presented, [a])
+    presented.removeAll()
+    select(b)
+    XCTAssertEqual(commands.count, 5)
+    try replica.apply(model.execute(XCTUnwrap(commands.last)))
+    try replica.apply(model.generated(.focusWindow(2)))
+    XCTAssertEqual(presented.last, a)
+    XCTAssertEqual(commands.count, 5)
+  }
+
   func testQuitAndExplicitClose() async throws {
     let model = WorkspaceModel(home: directory)
     try model.generated(.createWindow())

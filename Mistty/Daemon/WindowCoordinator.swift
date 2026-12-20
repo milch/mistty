@@ -12,6 +12,7 @@ final class WindowCoordinator: NSObject, NSWindowDelegate {
   private var windows: [Int: NSWindow] = [:]
   private var reconciling = false
   private var quitting = false
+  private var selectedWindowID: Int?
   private var pendingClose = Set<Int>()
   private var cascade = NSPoint.zero
 
@@ -37,13 +38,13 @@ final class WindowCoordinator: NSObject, NSWindowDelegate {
     guard !quitting else { return }
     reconciling = true
     defer { reconciling = false }
-    let previous = store.activeWindow?.id
     store.project(state)
     let ids = Set(state.windows.map(\.id))
     for (id, window) in windows where !ids.contains(id) {
       window.close()
     }
-    let missingActive = state.activeWindowID.flatMap { windows[$0] } == nil
+    let selected = replica.pendingWindowFocus.flatMap { ids.contains($0) ? $0 : nil } ?? state.activeWindowID
+    let missingActive = selected.flatMap { windows[$0] } == nil
     for model in store.windows where windows[model.id] == nil {
       let window = NSWindow(
         contentRect: NSRect(x: 0, y: 0, width: 960, height: 600),
@@ -60,10 +61,11 @@ final class WindowCoordinator: NSObject, NSWindowDelegate {
         state: model, router: commandRouter, replica: replica, config: config))
       window.center()
       cascade = window.cascadeTopLeft(from: cascade)
-      if model.id != state.activeWindowID { present(window, false) }
+      if model.id != selected { present(window, false) }
     }
-    if previous != state.activeWindowID || missingActive,
-       let id = state.activeWindowID, let window = windows[id] {
+    if selectedWindowID != selected || missingActive,
+       let id = selected, let window = windows[id] {
+      selectedWindowID = id
       present(window, true)
     }
   }
@@ -88,9 +90,13 @@ final class WindowCoordinator: NSObject, NSWindowDelegate {
   func windowDidBecomeKey(_ notification: Notification) {
     guard !reconciling, !quitting,
           let window = notification.object as? NSWindow,
-          let id = windows.first(where: { $0.value === window })?.key,
-          replica.state.activeWindowID != id else { return }
-    replica.enqueue(.focusWindow(id))
+          let id = windows.first(where: { $0.value === window })?.key else { return }
+    selectedWindowID = id
+    guard replica.isReady, (replica.pendingWindowFocus ?? replica.state.activeWindowID) != id else { return }
+    replica.enqueue(.focusWindow(id)) { [weak self] result in
+      guard case .failure = result, let self, self.replica.isReady else { return }
+      self.reconcile(self.replica.state)
+    }
   }
 
   func newWindow() {
@@ -103,7 +109,7 @@ final class WindowCoordinator: NSObject, NSWindowDelegate {
       newWindow()
     } else {
       reconcile(replica.state)
-      if let id = store.activeWindow?.id, let window = windows[id] {
+      if let id = selectedWindowID, let window = windows[id] {
         if window.isMiniaturized { window.deminiaturize(nil) }
         present(window, true)
       }

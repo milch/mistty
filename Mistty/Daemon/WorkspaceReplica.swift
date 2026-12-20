@@ -21,6 +21,13 @@ final class WorkspaceReplica {
     private var queue: [Pending] = []
     private var inFlight: UUID?
 
+    var pendingWindowFocus: Int? {
+        for pending in queue.reversed() {
+            if case .focusWindow(let id) = pending.command { return id }
+        }
+        return nil
+    }
+
     func attach(_ snapshot: WorkspaceChange, write: @escaping (GUIControl) -> Bool) throws {
         guard self.write == nil else { throw POSIXError(.EISCONN) }
         self.write = write
