@@ -34,6 +34,7 @@ struct MisttyApp: App {
     // set by the user or the system.
     UserDefaults.standard.register(defaults: ["NSQuitAlwaysKeepsWindows": true])
 
+    unsetenv("OSC7577_TOKEN")
     _ = GhosttyAppManager.shared
     Self.registerBundledFonts()
     DebugLog.shared.configure(enabled: configStore.config.debugLogging)

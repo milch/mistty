@@ -62,6 +62,7 @@ final class StateRestorationObserver {
           if let activePane = tab.activePane { h ^= activePane.id }
           for pane in tab.panes {
             h ^= pane.id
+            _ = pane.programResume.record
             h ^= pane.directory?.absoluteString.hashValue ?? 0
             h ^= pane.currentWorkingDirectory?.absoluteString.hashValue ?? 0
             h ^= pane.agentLaunch?.launch.sessionID?.hashValue ?? 0

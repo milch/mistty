@@ -40,19 +40,22 @@ public struct PaneSnapshot: Codable, Sendable, Equatable {
   public var currentWorkingDirectory: URL?
   public var captured: CapturedProcess?
   public var agentSession: AgentSessionSnapshot?
+  public var programResume: ProgramResumeSnapshot?
 
   public init(
     id: Int,
     directory: URL? = nil,
     currentWorkingDirectory: URL? = nil,
     captured: CapturedProcess? = nil,
-    agentSession: AgentSessionSnapshot? = nil
+    agentSession: AgentSessionSnapshot? = nil,
+    programResume: ProgramResumeSnapshot? = nil
   ) {
     self.id = id
     self.directory = directory
     self.currentWorkingDirectory = currentWorkingDirectory
     self.captured = captured
     self.agentSession = agentSession
+    self.programResume = programResume
   }
 }
 

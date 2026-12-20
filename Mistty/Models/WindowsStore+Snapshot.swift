@@ -5,7 +5,7 @@ extension WindowsStore {
   /// Snapshot one window. Shared by takeSnapshot() (quit-restore) and
   /// closeWindow() (recently-closed stack) so a new snapshot field can't
   /// be added to one path and silently dropped from the other.
-  func snapshotWindow(_ window: WindowState) -> WindowSnapshot {
+  func snapshotWindow(_ window: WindowState, includeProgramResume: Bool = true) -> WindowSnapshot {
     WindowSnapshot(
       id: window.id,
       sessions: window.sessions.map { session in
@@ -22,7 +22,7 @@ extension WindowsStore {
               id: tab.id,
               customTitle: tab.customTitle,
               directory: tab.directory,
-              layout: snapshotLayout(tab.layout.root, panes: paneLookup),
+              layout: snapshotLayout(tab.layout.root, panes: paneLookup, includeProgramResume: includeProgramResume),
               activePaneID: tab.activePane?.id
             )
           },
@@ -33,10 +33,10 @@ extension WindowsStore {
     )
   }
 
-  func takeSnapshot() -> WorkspaceSnapshot {
+  func takeSnapshot(includeProgramResume: Bool = MisttyConfig.current.restore.programResume) -> WorkspaceSnapshot {
     WorkspaceSnapshot(
       version: WorkspaceSnapshot.currentVersion,
-      windows: windows.map { snapshotWindow($0) },
+      windows: windows.map { snapshotWindow($0, includeProgramResume: includeProgramResume) },
       activeWindowID: activeWindow?.id
     )
   }
@@ -189,9 +189,16 @@ extension WindowsStore {
       pane.directory = resolveCWD(paneSnap.directory)
       pane.currentWorkingDirectory = resolveCWD(paneSnap.currentWorkingDirectory)
       let resume = paneSnap.agentSession?.resumeCommand
-      if let command = resume ?? paneSnap.captured.flatMap(config.resolve) {
+      if resume == nil, config.programResume, let saved = paneSnap.programResume,
+        let directory = pane.programResume.prepare(saved)
+      {
+        pane.currentWorkingDirectory = directory
+        pane.command = #""$MISTTY_BIN_DIR/../../MacOS/mistty-cli" resume-program"#
+      } else if let command = resume ?? paneSnap.captured.flatMap(config.resolve) {
         if resume != nil { pane.pendingAgentSession = paneSnap.agentSession }
         pane.command = command
+      }
+      if pane.command != nil {
         pane.useCommandField = false
         pane.execInitialInput = false
       }
@@ -215,7 +222,9 @@ extension WindowsStore {
     return FileManager.default.homeDirectoryForCurrentUser
   }
 
-  func snapshotLayout(_ node: PaneLayoutNode, panes: [Int: MisttyPane]) -> LayoutNodeSnapshot {
+  func snapshotLayout(
+    _ node: PaneLayoutNode, panes: [Int: MisttyPane], includeProgramResume: Bool = true
+  ) -> LayoutNodeSnapshot {
     switch node {
     case .leaf(let paneID):
       guard let pane = panes[paneID] else {
@@ -226,8 +235,9 @@ extension WindowsStore {
         return .leaf(pane: PaneSnapshot(id: paneID))
       }
       let agentSession = pane.restorableAgentSession
+      let program = agentSession == nil && includeProgramResume ? pane.programResume.record : nil
       var captured: CapturedProcess?
-      if agentSession == nil, let process = ForegroundProcessResolver.current(for: pane) {
+      if agentSession == nil, program == nil, let process = ForegroundProcessResolver.current(for: pane) {
         captured = CapturedProcess(executable: process.executable, argv: process.argv, pid: process.pid)
       }
       return .leaf(pane: PaneSnapshot(
@@ -235,7 +245,8 @@ extension WindowsStore {
         directory: pane.directory,
         currentWorkingDirectory: pane.currentWorkingDirectory,
         captured: captured,
-        agentSession: agentSession
+        agentSession: agentSession,
+        programResume: program
       ))
     case .empty:
       assertionFailure("PaneLayoutNode.empty in live tree at snapshot time")
@@ -243,8 +254,8 @@ extension WindowsStore {
     case .split(let dir, let a, let b, let ratio):
       return .split(
         direction: dir == .horizontal ? .horizontal : .vertical,
-        a: snapshotLayout(a, panes: panes),
-        b: snapshotLayout(b, panes: panes),
+        a: snapshotLayout(a, panes: panes, includeProgramResume: includeProgramResume),
+        b: snapshotLayout(b, panes: panes, includeProgramResume: includeProgramResume),
         ratio: Double(ratio)
       )
     }

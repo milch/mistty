@@ -14,6 +14,7 @@ final class MisttyPane: Identifiable {
   /// the shell emits its first PWD report. Used by split/new-tab to inherit
   /// the focused pane's current location instead of the initial session dir.
   var currentWorkingDirectory: URL?
+  let programResume = ProgramResume()
   var command: String?
   /// When true, use ghostty's `cfg.command` (exec via `/bin/sh -c`).
   /// When false, send the command as `cfg.initial_input` so a login shell
@@ -244,6 +245,7 @@ final class MisttyPane: Identifiable {
     let view = TerminalSurfaceView(
       frame: .zero,
       paneIdentity: identity,
+      resumeToken: MisttyConfig.current.restore.programResume ? programResume.start() : nil,
       workingDirectory: spawnDirectory,
       command: useCommandField ? command : nil,
       initialInput: useCommandField ? nil : command,
@@ -273,6 +275,7 @@ final class MisttyPane: Identifiable {
   /// this `MisttyPane` instance alive — the 17-day-old `~9GB` scenario
   /// was driven by those resources accumulating after every close.
   func releaseResources() {
+    programResume.stop()
     cancelAgentLaunch()
     attention.apply(.exit, viewed: false, sequence: 0)
     _surfaceView?.tearDownSurface()

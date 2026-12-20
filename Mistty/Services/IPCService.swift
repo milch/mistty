@@ -444,10 +444,8 @@ final class MisttyIPCService: Sendable {
     }
   }
 
-  // MARK: - Agents
-
   @MainActor
-  private func agentPane(_ identity: PaneIdentity) throws -> MisttyPane {
+  private func identifiedPane(_ identity: PaneIdentity) throws -> MisttyPane {
     let pane = try require(
       windowsStore.pane(byId: identity.id)?.pane, .entityNotFound, "Pane \(identity.id) not found")
     guard pane.identity == identity else {
@@ -456,12 +454,24 @@ final class MisttyIPCService: Sendable {
     return pane
   }
 
+  func takeProgramResume(identity: PaneIdentity, reply: @escaping (Data?, Error?) -> Void) {
+    onMain(reply) {
+      let pane = try self.identifiedPane(identity)
+      guard MisttyConfig.current.restore.programResume, let record = pane.programResume.takePending(),
+        record.isValid
+      else { throw MisttyIPC.error(.operationFailed, "No pending program resume") }
+      return record
+    }
+  }
+
+  // MARK: - Agents
+
   func registerAgent(
     identity: PaneIdentity, pid: pid_t, agent: String,
     reply: @escaping (Data?, Error?) -> Void
   ) {
     onMain(reply) {
-      let pane = try self.agentPane(identity)
+      let pane = try self.identifiedPane(identity)
       let foregroundPgid = pane.foregroundPgid
       guard pid > 0, foregroundPgid > 0, getpgid(pid) == foregroundPgid else {
         throw MisttyIPC.error(.invalidArgument, "Agent PID is outside the pane's foreground job")
@@ -479,7 +489,7 @@ final class MisttyIPCService: Sendable {
     startsSession: Bool = false, reply: @escaping (Data?, Error?) -> Void
   ) {
     onMain(reply) {
-      let pane = try self.agentPane(identity)
+      let pane = try self.identifiedPane(identity)
       let store = self.windowsStore
       guard let current = pane.agentLaunch, current.launch.accepts(identity, generation: generation) else {
         throw MisttyIPC.error(.invalidArgument, "Agent launch is stale")
@@ -512,7 +522,7 @@ final class MisttyIPCService: Sendable {
     endsSession: Bool = false, reply: @escaping (Data?, Error?) -> Void
   ) {
     onMain(reply) {
-      let pane = try self.agentPane(identity)
+      let pane = try self.identifiedPane(identity)
       guard pane.agentLaunch?.launch.accepts(identity, generation: generation) == true else {
         throw MisttyIPC.error(.invalidArgument, "Agent launch is stale")
       }
@@ -672,7 +682,7 @@ final class MisttyIPCService: Sendable {
 
   func getStateSnapshot(reply: @escaping (Data?, Error?) -> Void) {
     onMain(reply) {
-      let snapshot = self.windowsStore.takeSnapshot()
+      let snapshot = self.windowsStore.takeSnapshot(includeProgramResume: false)
       let encoder = JSONEncoder()
       encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
       encoder.dateEncodingStrategy = .iso8601

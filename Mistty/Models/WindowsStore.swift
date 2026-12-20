@@ -151,7 +151,7 @@ final class WindowsStore {
     // snapshotLayout helper as takeSnapshot() so foreground-process capture
     // works the same way: nvim, claude, ssh, etc. relaunch on reopen
     // (subject to the user's [[restore.command]] allowlist).
-    let snapshot = snapshotWindow(state)
+    let snapshot = snapshotWindow(state, includeProgramResume: false)
     recentlyClosed.insert(snapshot, at: 0)
     if recentlyClosed.count > 10 {
       recentlyClosed.removeLast(recentlyClosed.count - 10)

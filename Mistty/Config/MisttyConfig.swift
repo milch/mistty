@@ -416,6 +416,7 @@ struct MisttyConfig: Sendable, Equatable {
     if let ghosttyTable = table["ghostty"]?.table {
       config.ghostty = GhosttyPassthroughConfig.parse(ghosttyTable)
     }
+    config.restore.programResume = table["restore"]?.table?["program-resume"]?.bool ?? true
     if let restoreTable = table["restore"]?.table,
        let commandArray = restoreTable["command"]?.array {
       config.restore.commands = commandArray.compactMap { entry -> RestoreCommandRule? in
@@ -751,6 +752,9 @@ struct MisttyConfig: Sendable, Equatable {
           lines.append("\(key) = [\(joined)]")
         }
       }
+    }
+    if !restore.programResume {
+      lines += ["", "[restore]", "program-resume = false"]
     }
     if !restore.commands.isEmpty {
       for rule in restore.commands {

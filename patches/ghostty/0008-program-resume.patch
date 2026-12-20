@@ -1,0 +1,130 @@
+diff --git a/include/ghostty.h b/include/ghostty.h
+index 9a12b9cad..6de9a2ccc 100644
+--- a/include/ghostty.h
++++ b/include/ghostty.h
+@@ -1016,6 +1016,7 @@ typedef enum {
+   GHOSTTY_ACTION_COPY_TITLE_TO_CLIPBOARD,
+   GHOSTTY_ACTION_MOVE_TAB_TO_NEW_WINDOW,
+   GHOSTTY_ACTION_RESIZE_WINDOW,
++  GHOSTTY_ACTION_PROGRAM_RESUME,
+ } ghostty_action_tag_e;
+
+ typedef union {
+@@ -1060,6 +1061,7 @@ typedef union {
+   ghostty_action_search_selected_s search_selected;
+   ghostty_action_readonly_e readonly;
+   ghostty_action_open_config_e open_config;
++  struct { const uint8_t *ptr; size_t len; } program_resume;
+ } ghostty_action_u;
+
+ typedef struct {
+diff --git a/src/App.zig b/src/App.zig
+index 840dac6ec..2429b4744 100644
+--- a/src/App.zig
++++ b/src/App.zig
+@@ -525,6 +525,8 @@ fn surfaceMessage(self: *App, surface: *Surface, msg: apprt.surface.Message) !vo
+     // a simple linear search here.
+     if (self.hasSurface(surface)) {
+         try surface.handleMessage(msg);
++    } else if (msg == .program_resume) {
++        msg.program_resume.deinit();
+     }
+
+     // Window was not found, it probably quit before we handled the message.
+diff --git a/src/Surface.zig b/src/Surface.zig
+index 369bb2399..cd27f0d2a 100644
+--- a/src/Surface.zig
++++ b/src/Surface.zig
+@@ -1120,6 +1120,16 @@ pub fn handleMessage(self: *Surface, msg: Message) !void {
+             },
+         },
+
++        .program_resume => |w| {
++            defer w.deinit();
++            const body = w.slice();
++            _ = try self.rt_app.performAction(
++                .{ .surface = self },
++                .program_resume,
++                .{ .ptr = body.ptr, .len = body.len },
++            );
++        },
++
+         .pwd_change => |w| {
+             defer w.deinit();
+
+diff --git a/src/apprt/action.zig b/src/apprt/action.zig
+index 708898e76..bd9807924 100644
+--- a/src/apprt/action.zig
++++ b/src/apprt/action.zig
+@@ -364,6 +364,8 @@ pub const Action = union(Key) {
+     /// split or the window is fullscreen.
+     resize_window: ResizeWindow,
+
++    program_resume: extern struct { ptr: [*]const u8, len: usize },
++
+     /// Sync with: ghostty_action_tag_e
+     pub const Key = enum(c_int) {
+         quit,
+@@ -436,6 +438,7 @@ pub const Action = union(Key) {
+         copy_title_to_clipboard,
+         move_tab_to_new_window,
+         resize_window,
++        program_resume,
+
+         test "ghostty.h Action.Key" {
+             try lib.checkGhosttyHEnum(Key, "GHOSTTY_ACTION_");
+diff --git a/src/apprt/surface.zig b/src/apprt/surface.zig
+index 3b1a04d8a..5d40dff82 100644
+--- a/src/apprt/surface.zig
++++ b/src/apprt/surface.zig
+@@ -134,6 +134,8 @@ pub const Message = union(enum) {
+     /// The terminal has reported a change in the working directory.
+     pwd_change: WriteReq,
+
++    program_resume: WriteReq,
++
+     /// The terminal encountered a bell character.
+     ring_bell,
+
+diff --git a/src/termio/Termio.zig b/src/termio/Termio.zig
+index 49bd6e0cd..c31aa47ac 100644
+--- a/src/termio/Termio.zig
++++ b/src/termio/Termio.zig
+@@ -346,6 +346,7 @@ pub fn init(self: *Termio, alloc: Allocator, opts: termio.Options) !void {
+         .terminal_stream = .init(.{
+             .allocator = alloc,
+             .handler = handler,
++            .osc_unknown_max_bytes = 2048,
+         }),
+         .thread_enter_state = thread_enter_state,
+     };
+diff --git a/src/termio/stream_handler.zig b/src/termio/stream_handler.zig
+index 0f1ee50f7..499a860c1 100644
+--- a/src/termio/stream_handler.zig
++++ b/src/termio/stream_handler.zig
+@@ -345,6 +345,17 @@ pub const StreamHandler = struct {
+             .report_pwd => try self.reportPwd(value.url),
+             .show_desktop_notification => try self.showDesktopNotification(value.title, value.body),
+             .progress_report => self.progressReport(value),
++            .osc_unknown => {
++                const prefix = "7577;";
++                if (!value.truncated and std.mem.startsWith(u8, value.content, prefix)) {
++                    self.surfaceMessageWriter(.{
++                        .program_resume = try apprt.surface.Message.WriteReq.init(
++                            self.alloc,
++                            value.content[prefix.len..],
++                        ),
++                    });
++                }
++            },
+             .start_hyperlink => try self.startHyperlink(value.uri, value.id),
+             .clipboard_contents => try self.clipboardContents(value.kind, value.data),
+             .semantic_prompt => try self.semanticPrompt(value),
+@@ -384,7 +395,6 @@ pub const StreamHandler = struct {
+             .title_push,
+             .title_pop,
+             .kitty_dnd,
+-            .osc_unknown,
+             .program_status,
+             => {},
+         }

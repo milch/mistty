@@ -77,6 +77,21 @@ private let actionCallback: ghostty_runtime_action_cb = { app, target, action in
     }
     return true
 
+  case GHOSTTY_ACTION_PROGRAM_RESUME:
+    guard target.tag == GHOSTTY_TARGET_SURFACE,
+      let userdata = ghostty_surface_userdata(target.target.surface),
+      let ptr = action.action.program_resume.ptr
+    else { return false }
+    let body = Data(bytes: ptr, count: action.action.program_resume.len)
+    let view = Unmanaged<TerminalSurfaceView>.fromOpaque(userdata).takeUnretainedValue()
+    DispatchQueue.main.async { [weak view] in
+      guard let view, let pane = view.pane, pane.surfaceViewIfLoaded === view,
+        MisttyConfig.current.restore.programResume
+      else { return }
+      pane.programResume.receive(body, foregroundPgid: view.foregroundPgid)
+    }
+    return true
+
   case GHOSTTY_ACTION_PWD:
     if target.tag == GHOSTTY_TARGET_SURFACE {
       let surface = target.target.surface

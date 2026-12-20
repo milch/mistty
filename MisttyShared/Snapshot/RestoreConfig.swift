@@ -33,9 +33,17 @@ public struct RestoreCommandRule: Codable, Sendable, Equatable {
 
 public struct RestoreConfig: Codable, Sendable, Equatable {
   public var commands: [RestoreCommandRule]
+  public var programResume: Bool
 
-  public init(commands: [RestoreCommandRule] = []) {
+  public init(commands: [RestoreCommandRule] = [], programResume: Bool = true) {
     self.commands = commands
+    self.programResume = programResume
+  }
+
+  public init(from decoder: Decoder) throws {
+    let c = try decoder.container(keyedBy: CodingKeys.self)
+    commands = try c.decode([RestoreCommandRule].self, forKey: .commands)
+    programResume = try c.decodeIfPresent(Bool.self, forKey: .programResume) ?? true
   }
 
   /// Executables that always restore via argv replay even without an

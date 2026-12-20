@@ -322,8 +322,7 @@ final class IPCListener {
     case "activePane":
       service.activePane(reply: reply)
 
-    // Agents
-    case "registerAgent", "reportAgent", "endAgent":
+    case "takeProgramResume", "registerAgent", "reportAgent", "endAgent":
       guard let paneId = integer("paneId"), paneId > 0,
         let instance = str("instance").flatMap(UUID.init(uuidString:))
       else {
@@ -331,6 +330,11 @@ final class IPCListener {
         return
       }
       let identity = PaneIdentity(id: paneId, instance: instance)
+
+      if method == "takeProgramResume" {
+        service.takeProgramResume(identity: identity, reply: reply)
+        return
+      }
 
       if method == "registerAgent" {
         guard params["generation"] == nil else {

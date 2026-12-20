@@ -149,6 +149,7 @@ final class TerminalSurfaceView: NSView {
   init(
     frame: NSRect,
     paneIdentity: PaneIdentity,
+    resumeToken: String? = nil,
     workingDirectory: URL? = nil,
     command: String? = nil,
     initialInput: String? = nil,
@@ -274,6 +275,9 @@ final class TerminalSurfaceView: NSView {
       ("MISTTY_PANE_ID", String(paneIdentity.id)),
       ("MISTTY_PANE_INSTANCE", paneIdentity.instance.uuidString),
     ]
+    if let resumeToken {
+      environment.append(("OSC7577_TOKEN", resumeToken))
+    }
     if let resources = Bundle.main.resourceURL {
       let inherited = ProcessInfo.processInfo.environment
       let bin = resources.appendingPathComponent("bin")

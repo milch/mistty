@@ -207,7 +207,7 @@ final class MisttyConfigTests: XCTestCase {
     config.restore = RestoreConfig(commands: [
       .init(match: "nvim", strategy: nil),
       .init(match: "claude", strategy: "claude --resume"),
-    ])
+    ], programResume: false)
     let tmp = URL(fileURLWithPath: NSTemporaryDirectory())
       .appendingPathComponent("mistty-restore-\(UUID().uuidString).toml")
     defer { try? FileManager.default.removeItem(at: tmp) }

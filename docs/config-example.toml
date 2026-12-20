@@ -270,6 +270,11 @@ show = true
 # restore as a bare shell at the saved CWD.
 # ─────────────────────────────────────────────────────────────────────────────
 
+[restore]
+# Allow programs with the pane’s OSC7577_TOKEN to specify a resume command.
+# Saved agent sessions take priority, followed by OSC 7577, then the rules below.
+program-resume = true
+
 [[restore.command]]
 match = "nvim"                 # replay argv → nvim mytext.txt comes back intact
 

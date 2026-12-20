@@ -157,7 +157,18 @@ When Mistty restarts, it restores your windows, sessions, tabs, panes, and worki
 
 Restored conversations keep their Done status and whether the completion is unread. Mistty waits for fresh agent reports before showing Working or Waiting.
 
-For other panes, including agents without a session UUID, Mistty relaunches the foreground process if it matches a rule below. SSH also reconnects by default. Remaining panes open a shell at the saved directory.
+Other foreground programs can use the [OSC 7577 Program Resume Protocol](https://www.superlogical.com/rex/docs/build/program-resume) to supply a command and optional working directory for the next restart. Mistty accepts authenticated reports from the pane’s foreground job and its descendants. The last accepted command takes precedence over `[[restore.command]]`. Closing a window deliberately discards these reports.
+
+Program resume is enabled by default. A program with access to the pane’s `OSC7577_TOKEN` can request a command that will run as you. Keep the token local and remove it from the environment of untrusted children. To disable program resume, add this to `config.toml` before any `[[restore.command]]` entries and restart Mistty.
+
+```toml
+[restore]
+program-resume = false
+```
+
+Mistty launches the saved program as a job in your interactive shell. It passes the arguments directly to the executable and skips the launch if the requested directory is missing. Programs should send a fresh report after each launch.
+
+For panes without a saved conversation or program report, Mistty relaunches the foreground process if it matches a rule below. SSH also reconnects by default. Remaining panes open a shell at the saved directory.
 
 | Key        | Type         | Description                                                                                                         |
 | ---------- | ------------ | ------------------------------------------------------------------------------------------------------------------- |
