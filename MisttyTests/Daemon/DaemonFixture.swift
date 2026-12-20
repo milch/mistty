@@ -69,3 +69,14 @@ final class DaemonFixture {
         return try JSONDecoder().decode(type, from: data)
     }
 }
+
+extension DaemonFixture {
+    static func server(root: String) throws -> Process {
+        let process = Process()
+        process.executableURL = Bundle(for: DaemonFixture.self).bundleURL
+            .deletingLastPathComponent().appendingPathComponent("misttyd")
+        process.arguments = ["--serve-fixture", root]
+        try process.run()
+        return process
+    }
+}
