@@ -139,8 +139,8 @@ final class PaneMultiplexer: Sendable {
         catch { route.stream.stop(.overflow) }
     }
 
-    func visible(_ pane: PaneIdentity) -> Bool {
-        state.withLock { $0.routes[pane]?.stream.readyCursor != nil }
+    func subscription(_ pane: PaneIdentity) -> PaneSubscription? {
+        state.withLock { $0.routes[pane]?.stream }
     }
 
     func remove(_ pane: PaneIdentity, generation: UUID) -> Bool {

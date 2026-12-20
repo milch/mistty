@@ -3,6 +3,7 @@ import Foundation
 import MisttyShared
 
 package struct WorkspaceSessionTransport: Sendable {
+    private typealias Request = (AttachmentFrame<GUIControl>, Int)
     private let channel: AttachmentChannel<DaemonControl, GUIControl>
     private let attachment: UUID
     private let workspace: WorkspaceService
@@ -20,7 +21,7 @@ package struct WorkspaceSessionTransport: Sendable {
 
     private func run() {
         let budget = ConnectionBudget()
-        let (requests, pending) = AsyncStream<(GUIControl, Int)>.makeStream(bufferingPolicy: .bufferingOldest(512))
+        let (requests, pending) = AsyncStream<Request>.makeStream(bufferingPolicy: .bufferingOldest(512))
         let commands = Task { await process(requests, budget: budget) }
         defer {
             panes.close()
@@ -30,33 +31,30 @@ package struct WorkspaceSessionTransport: Sendable {
         }
 
         while let frame = try? channel.read() {
+            let cost: Int
             switch frame {
             case .control(.clipboard(let reply)):
                 guard reply.key.attachment == attachment else { return }
                 _ = workspace.clipboard.reply(reply)
+                continue
             case .control(.viewport(let id, let cursor, let text)):
                 panes.resolve(id, cursor: cursor, text: text)
-            case .control(let request):
-                switch request {
-                case .subscribe(let pane, let generation):
-                    guard panes.register(pane, generation: generation) else { return }
-                case .unsubscribe(let pane, let generation):
-                    guard panes.remove(pane, generation: generation) else { continue }
-                default: break
-                }
-                let cost: Int
-                switch request {
-                case .subscribe, .unsubscribe: cost = 4096
-                default: cost = GUIControl.maxSize
-                }
-                guard budget.reserve(cost), case .enqueued = pending.yield((request, cost)) else { return }
-            case .pane(let frame):
-                panes.receive(frame)
+                continue
+            case .control(.subscribe(let pane, let generation)):
+                guard panes.register(pane, generation: generation) else { return }
+                cost = 4096
+            case .control(.unsubscribe(let pane, let generation)):
+                guard panes.remove(pane, generation: generation) else { continue }
+                cost = 4096
+            case .control(.focus): cost = 4096
+            case .control: cost = GUIControl.maxSize
+            case .pane(let pane): cost = pane.bytes.count + 512
             }
+            guard budget.reserve(cost), case .enqueued = pending.yield((frame, cost)) else { return }
         }
     }
 
-    private func process(_ requests: AsyncStream<(GUIControl, Int)>, budget: ConnectionBudget) async {
+    private func process(_ requests: AsyncStream<Request>, budget: ConnectionBudget) async {
         defer {
             workspace.clipboard.cancel(attachment: attachment)
             channel.disconnect()
@@ -65,35 +63,37 @@ package struct WorkspaceSessionTransport: Sendable {
         defer { changes.cancel() }
         await workspace.install(panes)
         workspace.clipboard.attach(attachment) { [channel, panes] event in
-            if case .request(let request) = event, !panes.visible(request.key.pane) { return false }
+            if case .request(let request) = event, panes.subscription(request.key.pane)?.readyCursor == nil { return false }
             return channel.enqueue(.control(.clipboard(event)))
         }
-        for await (request, cost) in requests {
+        for await (frame, cost) in requests {
             budget.release(cost)
             guard !Task.isCancelled else { return }
-            switch request {
-            case .subscribe(let pane, let generation):
+            switch frame {
+            case .pane(let pane):
+                panes.receive(pane)
+            case .control(.subscribe(let pane, let generation)):
                 panes.start(pane, generation: generation, worker: await workspace.worker(pane), epoch: workspace.epoch)
-            case .unsubscribe(let pane, _):
+            case .control(.unsubscribe(let pane, _)):
                 await workspace.hidden(pane, attachment: attachment)
-            case .reload:
+            case .control(.reload):
                 do { try await workspace.reloadConfig(attachment: attachment) }
                 catch { guard channel.enqueue(.control(.reloadFailed)) else { return } }
-            case .command(let command):
+            case .control(.command(let command)):
                 do {
                     try await workspace.execute(command, attachment: attachment)
                 } catch {
                     let reason = error as? WorkspaceError ?? .invalidOperation
                     guard channel.enqueue(.control(.rejected(command.id, reason))) else { return }
                 }
-            case .resync:
+            case .control(.resync):
                 changes.cancel()
                 await changes.value
                 guard let fresh = await subscribe() else { return }
                 changes = fresh
-            case .focus(let pane, let sequence):
+            case .control(.focus(let pane, let sequence)):
                 await workspace.focusVisible(pane, through: sequence, panes: panes)
-            case .clipboard, .viewport:
+            case .control(.clipboard), .control(.viewport):
                 return
             }
         }

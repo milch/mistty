@@ -27,7 +27,7 @@ final class AgentMonitor {
     var pending: Set<PaneIdentity> = []
     private var registrations: [PaneIdentity: Registration] = [:]
     private let handshake: Handshake
-    private var focus: (pane: PaneIdentity, attachment: UUID)?
+    private var focus: (pane: PaneIdentity, attachment: UUID, stream: PaneSubscription?)?
 
     init(model: WorkspaceModel, handshake: Handshake, exited: @escaping @Sendable (AgentLaunch) -> Void) {
         self.model = model
@@ -35,8 +35,14 @@ final class AgentMonitor {
         self.exited = exited
     }
 
-    func focus(_ pane: PaneIdentity?, attachment: UUID) {
-        focus = pane.map { ($0, attachment) }
+    func focus(_ pane: PaneIdentity?, attachment: UUID, stream: PaneSubscription? = nil) {
+        focus = pane.map { ($0, attachment, stream) }
+    }
+
+    private func viewed(_ pane: PaneIdentity, attachment: UUID?) -> Bool {
+        guard let focus, focus.pane == pane, focus.attachment == attachment,
+              attachment == handshake.currentAttachment else { return false }
+        return focus.stream == nil || focus.stream?.readyCursor?.pane == pane
     }
 
     func record(_ event: AttentionEvent, pane: PaneIdentity) {
@@ -45,7 +51,7 @@ final class AgentMonitor {
 
     private func record(_ event: AttentionEvent, pane: PaneIdentity, attachment: UUID?) {
         let live = attachment != nil && attachment == handshake.currentAttachment
-        let viewed = live && focus?.attachment == attachment && focus?.pane == pane
+        let viewed = viewed(pane, attachment: attachment)
         guard let current = model.state.panes.first(where: { $0.identity == pane }) else { return }
         var attention = current.attention
         attention.apply(event, viewed: viewed, sequence: model.revision + 1)
@@ -96,8 +102,7 @@ final class AgentMonitor {
                     _ = try? model.update(pane, .geometry(grid))
                 }
             case .bell:
-                if focus?.pane != pane || focus?.attachment != item.attachment ||
-                   item.attachment != handshake.currentAttachment {
+                if !viewed(pane, attachment: item.attachment) {
                     _ = try? model.update(pane, .bell(model.revision + 1))
                 }
             case .title(let value):
@@ -263,22 +268,29 @@ extension WorkspaceService {
         agents.leaderExited(launch, worker: worker)
     }
 
-    package func focus(_ pane: PaneIdentity?, attachment: UUID) {
+    package func focus(_ pane: PaneIdentity?, attachment: UUID, stream: PaneSubscription? = nil) {
         guard handshake.currentAttachment == attachment else { return }
         if let pane, worker(pane) == nil { return }
-        if let old = terminalFocus, old.pane != pane || old.attachment != attachment {
+        if let old = terminalFocus, old.pane != pane || old.attachment != attachment || old.stream !== stream {
             worker(old.pane)?.focus(false, attachment: old.attachment)
         }
-        if let pane { worker(pane)?.focus(true, attachment: attachment) }
-        terminalFocus = pane.map { ($0, attachment) }
-        agents.focus(pane, attachment: attachment)
+        if let pane { worker(pane)?.focus(true, attachment: attachment, stream: stream) }
+        terminalFocus = pane.map { ($0, attachment, stream) }
+        agents.focus(pane, attachment: attachment, stream: stream)
     }
 
     func focusVisible(_ pane: PaneIdentity?, through sequence: UInt64, panes: PaneMultiplexer) {
         guard self.panes === panes, handshake.currentAttachment == panes.attachment else { return }
-        if let pane, !panes.visible(pane) { return }
-        focus(pane, attachment: panes.attachment)
-        if let pane { review(pane, through: sequence, attachment: panes.attachment) }
+        guard let pane else { focus(nil, attachment: panes.attachment); return }
+        guard let stream = panes.subscription(pane),
+              stream.watchFocus({ [weak self] in await self?.lostFocus($0) }) else { return }
+        focus(pane, attachment: panes.attachment, stream: stream)
+        if stream.readyCursor != nil { review(pane, through: sequence, attachment: panes.attachment) }
+    }
+
+    private func lostFocus(_ stream: PaneSubscription) {
+        guard let old = terminalFocus, old.stream === stream else { return }
+        focus(nil, attachment: old.attachment)
     }
 
     func hidden(_ pane: PaneIdentity, attachment: UUID) {

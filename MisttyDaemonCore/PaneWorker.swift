@@ -66,7 +66,7 @@ public final class PaneWorker: @unchecked Sendable {
         terminal.clipboard = { [weak self] operation, granted in
             guard let self, let clipboard = self.clipboard else { return .deny }
             return clipboard.handle(operation, pane: self.identity, attachment: self.outputAttachment,
-                                    granted: granted) { ClipboardProcess(group: self.foregroundGroup()) }
+                                    granted: granted, stream: self.subscription) { ClipboardProcess(group: self.foregroundGroup()) }
         }
         try queue.sync {
             job.observe(on: queue, read: { [weak self] in self?.drain() },
@@ -114,10 +114,11 @@ public final class PaneWorker: @unchecked Sendable {
         }
     }
 
-    package func focus(_ focused: Bool, attachment: UUID) {
+    package func focus(_ focused: Bool, attachment: UUID, stream: PaneSubscription? = nil) {
         queue.async { [self] in
             if focused {
                 guard handshake?.currentAttachment == attachment else { return }
+                if let stream, stream !== subscription || stream.readyCursor == nil { return }
                 focusAttachment = attachment
             } else {
                 guard focusAttachment == attachment else { return }
@@ -230,7 +231,7 @@ public final class PaneWorker: @unchecked Sendable {
             do {
                 switch frame.kind {
                 case .input: try writeInput(frame.bytes)
-                case .paste: try paste(frame.bytes, attachment: attachment)
+                case .paste: try paste(frame.bytes, attachment: attachment, stream: stream)
                 case .resize(_, let grid): try applyEvent(.geometry(grid))
                 default: break
                 }
@@ -238,13 +239,13 @@ public final class PaneWorker: @unchecked Sendable {
         }
     }
 
-    private func paste(_ bytes: Data, attachment: UUID) throws {
+    private func paste(_ bytes: Data, attachment: UUID, stream: PaneSubscription) throws {
         clipboard?.forgetPaste(identity)
         let process = ClipboardProcess(group: foregroundGroup())
         let granted = try terminal.paste(bytes)
         sendReplies()
         if granted, failedWrite == nil, let process {
-            clipboard?.rememberPaste(bytes, pane: identity, attachment: attachment, process: process)
+            clipboard?.rememberPaste(bytes, pane: identity, attachment: attachment, process: process, stream: stream)
         }
     }
 

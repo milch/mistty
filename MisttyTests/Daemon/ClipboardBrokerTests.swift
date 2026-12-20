@@ -18,6 +18,7 @@ final class ClipboardBrokerTests: XCTestCase {
         let osc52: Bool
         let kitty: Bool
         let paste: Bool
+        let rechecked: Bool
         let focus: Bool
     }
 
@@ -37,6 +38,7 @@ final class ClipboardBrokerTests: XCTestCase {
         XCTAssertTrue(report.osc52)
         XCTAssertTrue(report.kitty)
         XCTAssertTrue(report.paste)
+        XCTAssertTrue(report.rechecked)
         XCTAssertTrue(report.focus)
     }
 }

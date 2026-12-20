@@ -11,7 +11,7 @@ package actor WorkspaceService {
     let handshake: Handshake
     package nonisolated let clipboard: ClipboardBroker
     var panes: PaneMultiplexer?
-    var terminalFocus: (pane: PaneIdentity, attachment: UUID)?
+    var terminalFocus: (pane: PaneIdentity, attachment: UUID, stream: PaneSubscription?)?
     lazy var agents = AgentMonitor(model: model, handshake: handshake) { [weak self] launch in
         Task { await self?.agentExited(launch) }
     }

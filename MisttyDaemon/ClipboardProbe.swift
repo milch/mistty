@@ -72,16 +72,23 @@ extension RegistryProbe {
         print "focus\e[?2004h";
         expect("\e[200~test\e[201~");
         print "\e[?5522hbracketed";
-        for my $i (1..2) {
+        for my $i (1..3) {
             my $ok = osc();
             die unless $ok =~ m{:pw=([A-Za-z0-9+/=]+)};
             my $pw = $1;
             osc(); osc();
-            if ($i == 2) { print "granted"; expect("C"); }
+            if ($i == 2) { print "hidden"; expect("H"); }
+            if ($i == 3) { print "granted"; expect("C"); }
             print "\e]5522;type=read:pw=$pw:name=UGFzdGUgZXZlbnQ=;dGV4dC9wbGFpbg==\e\\";
             if ($i == 1) {
                 die unless osc() =~ /status=OK/ && osc() =~ /;dGVzdA==/ && osc() =~ /status=DONE/;
                 print "paste";
+            } elsif ($i == 2) {
+                die unless osc() =~ /status=OK/;
+                my $fresh = osc() =~ /;Yg==/;
+                die unless osc() =~ /status=DONE/;
+                print $fresh ? "rechecked" : "leaked";
+                print "revealed";
             } else {
                 print osc() =~ /status=EPERM/ ? "revoked" : "leaked";
             }
@@ -136,20 +143,31 @@ extension RegistryProbe {
         worker.focus(true, attachment: second)
         worker.focus(false, attachment: second)
         try wait(worker, "focus")
-        let stream = PaneSubscription()
-        let cut = try worker.subscribe(generation: UUID(), to: stream)
-        while let bytes = stream.nextFrame() {
-            if case .snapshotEnd(let token) = try PaneFrame(payload: bytes).kind {
-                try worker.receive(PaneFrame(cursor: cut.cursor, kind: .ready(attachment: second, token: token)),
-                                   from: stream, attachment: second)
-                break
+        func subscribe() throws -> (PaneSubscription, SnapshotCut) {
+            let stream = PaneSubscription()
+            let cut = try worker.subscribe(generation: UUID(), to: stream)
+            while let bytes = stream.nextFrame() {
+                if case .snapshotEnd(let token) = try PaneFrame(payload: bytes).kind {
+                    try worker.receive(PaneFrame(cursor: cut.cursor, kind: .ready(attachment: second, token: token)),
+                                       from: stream, attachment: second)
+                    break
+                }
             }
+            return (stream, cut)
         }
-        for marker in ["bracketed", "paste", "granted"] {
+        let (stream, cut) = try subscribe()
+        for marker in ["bracketed", "paste", "hidden"] {
             try worker.receive(PaneFrame(cursor: cut.cursor, kind: .paste(attachment: second), bytes: Data("test".utf8)),
                                from: stream, attachment: second)
             try wait(worker, marker)
         }
+        worker.unsubscribe(stream)
+        let (revealed, next) = try subscribe()
+        try worker.write(Data("H".utf8))
+        try wait(worker, "revealed")
+        try worker.receive(PaneFrame(cursor: next.cursor, kind: .paste(attachment: second), bytes: Data("test".utf8)),
+                           from: revealed, attachment: second)
+        try wait(worker, "granted")
         var group = worker.foregroundGroup()
         let changed = broker.handle(.read(text: true, list: false), pane: pane,
                                     attachment: second, granted: false) {
@@ -182,6 +200,7 @@ extension RegistryProbe {
             "lateReplyAccepted": late, "temporaryGrantSurvived": !text.contains("revoked"),
             "queuedInput": text.contains("queued"), "full": full, "timedOut": timedOut, "detached": text.contains("detached"),
             "changedJob": changed, "osc52": text.contains("osc52"), "kitty": text.contains("kitty") && writes.withLock { $0 == 2 },
+            "rechecked": text.contains("rechecked"),
             "paste": text.contains("paste"), "focus": text.contains("focus"),
         ] as [String: Any])
     }

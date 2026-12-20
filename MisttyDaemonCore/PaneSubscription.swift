@@ -36,6 +36,7 @@ public final class PaneSubscription: @unchecked Sendable {
     private var control: PaneFrame?
     private var closed = false
     private var ready = false
+    private var onInvalidation: (@Sendable (PaneSubscription) async -> Void)?
     private var cursor: PaneCursor?
 
     public init(budget: ConnectionBudget = ConnectionBudget(), limit: Int = 4 * 1024 * 1024,
@@ -106,6 +107,8 @@ public final class PaneSubscription: @unchecked Sendable {
     private func invalidate(_ reason: PaneFrame.Reason?) {
         if !closed, let reason, let cursor { control = PaneFrame(cursor: cursor, kind: .resync(reason)) }
         closed = true
+        if let onInvalidation { Task { await onInvalidation(self) } }
+        onInvalidation = nil
         header = nil
         snapshot = nil
         live = []
@@ -114,6 +117,14 @@ public final class PaneSubscription: @unchecked Sendable {
         condition.broadcast()
         activity.continuation.yield()
         activity.continuation.finish()
+    }
+
+    func watchFocus(_ invalidated: @escaping @Sendable (PaneSubscription) async -> Void) -> Bool {
+        condition.lock()
+        defer { condition.unlock() }
+        guard ready && !closed else { return false }
+        onInvalidation = invalidated
+        return true
     }
 
     var readyCursor: PaneCursor? {

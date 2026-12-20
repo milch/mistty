@@ -234,10 +234,10 @@ final class PaneMultiplexTests: HeadlessCLIFixture {
         XCTAssertEqual(snapshot.state.activePane?.attention.unread, true)
         let cut = try XCTUnwrap(cuts([pane.identity])[pane.identity])
         send(.focus(pane.identity, through: pane.attention.sequence))
-        while state.activePane?.attention.unread == true { _ = try next() }
         send(cut, .input(attachment: attachment), "\u{1b}[97u")
         send(cut, .paste(attachment: attachment), "test")
         try output(cut, containing: "plain")
+        while state.activePane?.attention.unread == true { _ = try next() }
         send(cut, .paste(attachment: attachment), "abc")
         send(.focus(nil, through: 0))
         try output(cut, containing: "unfocused")
@@ -251,6 +251,28 @@ final class PaneMultiplexTests: HeadlessCLIFixture {
             default: throw DaemonFixture.Failure.missingFrame
             }
         }
+    }
+
+    func testFocusChangesPrecedeBackToBackKeys() throws {
+        let paths = try start()
+        try cli(paths, ["window", "create"])
+        try perl(paths, #"""
+        print "\e[?1004hloaded";
+        for (1..6) { expect("\e[IF\e[OB"); }
+        print "ordered";
+        sleep 20;
+        """#)
+        try connect(paths)
+        defer { channel.disconnect() }
+        let pane = try XCTUnwrap(state.activePane?.identity)
+        let cut = try XCTUnwrap(cuts([pane])[pane])
+        for _ in 1...6 {
+            send(.focus(pane, through: 0))
+            send(cut, .input(attachment: attachment), "F")
+            send(.focus(nil, through: 0))
+            send(cut, .input(attachment: attachment), "B")
+        }
+        try output(cut, containing: "ordered")
     }
 
     func testViewportFallsBackOnTimeoutAndUnsubscribe() throws {
@@ -389,10 +411,14 @@ final class PaneMultiplexTests: HeadlessCLIFixture {
         try cli(paths, ["window", "create"])
         try create(paths)
         try perl(paths, #"""
-        print "loaded";
+        print "\e[?1004hloaded";
+        expect("\e[I");
+        print "focused";
         expect("Q");
         print "\r" x (6 * 1024 * 1024);
-        print "drained";
+        print "\e]9;missed\adrained";
+        expect("\e[O");
+        print "blurred";
         sleep 20;
         """#)
         try connect(paths)
@@ -401,6 +427,8 @@ final class PaneMultiplexTests: HeadlessCLIFixture {
         let cuts = try cuts(panes)
         let busy = try XCTUnwrap(cuts[panes[1]])
         let other = try XCTUnwrap(cuts[panes[0]])
+        send(.focus(busy.pane, through: 0))
+        try output(busy, containing: "focused")
         send(busy, .input(attachment: attachment), "Q")
         _ = try grid(paths, containing: "drained")
         send(other, .input(attachment: attachment), "alive\n")
@@ -410,6 +438,14 @@ final class PaneMultiplexTests: HeadlessCLIFixture {
             guard case .pane(let frame) = try next() else { continue }
             if frame.cursor == busy, frame.kind == .resync(.overflow) { overflow = true }
             if frame.cursor.pane == other.pane, frame.bytes.range(of: Data("alive".utf8)) != nil { alive = true }
+        }
+        _ = try grid(paths, containing: "blurred")
+        send(.resync)
+        while true {
+            if case .control(.snapshot(let snapshot)) = try next() {
+                XCTAssertEqual(snapshot.state.activePane?.attention.unread, true)
+                break
+            }
         }
     }
 }
