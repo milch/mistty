@@ -18,11 +18,55 @@ extension RegistryProbe {
         }
     }
 
-    private func fixtureSnapshot(_ layout: LayoutNodeSnapshot) -> WorkspaceSnapshot {
-        let session = SessionSnapshot(id: 8, name: "fixture", directory: root, sshCommand: "false",
+    private func fixtureSnapshot(_ layout: LayoutNodeSnapshot, name: String = "fixture") -> WorkspaceSnapshot {
+        let session = SessionSnapshot(id: 8, name: name, directory: root, sshCommand: "false",
                                       lastActivatedAt: Date(), tabs: [TabSnapshot(id: 7, layout: layout)])
         let window = WindowSnapshot(id: 5, sessions: [session], activeSessionID: 8)
         return WorkspaceSnapshot(version: 2, windows: [window], activeWindowID: 5)
+    }
+
+    func oversizedImport() async throws -> Data {
+        let owner = try SocketOwner.acquire(paths: paths)
+        let workspace = service
+        let sentinel = root.appendingPathComponent("resume-ran")
+        let config = root.appendingPathComponent(".config/mistty")
+        try FileManager.default.createDirectory(at: config, withIntermediateDirectories: true)
+        try Data("""
+            [[restore.command]]
+            match = "fixture"
+            strategy = "echo resumed >> $HOME/resume-ran"
+            """.utf8).write(to: config.appendingPathComponent("config.toml"))
+        let command = CapturedProcess(executable: "fixture", argv: ["fixture"])
+        let leaf = LayoutNodeSnapshot.leaf(pane: PaneSnapshot(id: 1, captured: command))
+        let oversized = fixtureSnapshot(leaf, name: String(repeating: "\n", count: 9 * 1024 * 1024))
+        var checks = [String: Bool]()
+        do {
+            _ = try await workspace.initialize(owner: owner, intent: .GUI) { oversized }
+        } catch let error as POSIXError where error.code == .EFBIG {
+            checks["rejected"] = true
+        }
+        checks["noLaunch"] = !FileManager.default.fileExists(atPath: sentinel.path)
+        checks["noCheckpoint"] = !FileManager.default.fileExists(atPath: file.path)
+        checks["noPublication"] = await workspace.revision == 0
+        let small = fixtureSnapshot(leaf)
+        let ghostty = config.appendingPathComponent("ghostty.conf")
+        try Data("command = direct:/nonexistent/mistty-fixture\n".utf8).write(to: ghostty)
+        do {
+            _ = try await workspace.initialize(owner: owner, intent: .GUI) { oversized }
+        } catch let error as POSIXError {
+            checks["sizeBeforeSpawn"] = error.code == .EFBIG
+        }
+        do {
+            _ = try await workspace.initialize(owner: owner, intent: .GUI) { small }
+        } catch {
+            let files = try FileManager.default.contentsOfDirectory(atPath: root.path)
+            checks["discarded"] = !files.contains { $0.hasPrefix(file.lastPathComponent) }
+        }
+        try FileManager.default.removeItem(at: ghostty)
+        checks["retry"] = try await workspace.initialize(owner: owner, intent: .GUI) { small } == .import
+        try await waitFor { FileManager.default.fileExists(atPath: sentinel.path) }
+        _ = try await workspace.generated(.closeWindow(5))
+        return try JSONEncoder().encode(checks)
     }
 
     private func lostWorkspace(_ owner: SocketOwner) async throws -> PaneIdentity {

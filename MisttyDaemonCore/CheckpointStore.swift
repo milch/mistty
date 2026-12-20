@@ -42,6 +42,31 @@ package final class CheckpointStore {
     }
 
     package func save(_ snapshot: WorkspaceSnapshot) throws {
+        try stage(snapshot).commit()
+    }
+
+    final class Staged {
+        private let store: CheckpointStore
+        private let staging: String
+        private let data: Data
+
+        fileprivate init(store: CheckpointStore, staging: String, data: Data) {
+            self.store = store
+            self.staging = staging
+            self.data = data
+        }
+
+        deinit { unlink(staging) }
+
+        func commit() throws {
+            guard try store.read() == store.previous else { throw POSIXError(.ESTALE) }
+            let flags: UInt32 = store.previous == nil ? UInt32(RENAME_EXCL) : 0
+            guard renamex_np(staging, store.path, flags) == 0 else { throw CheckpointStore.failure }
+            store.previous = data
+        }
+    }
+
+    func stage(_ snapshot: WorkspaceSnapshot) throws -> Staged {
         if !loaded { _ = try load() }
         try snapshot.validate()
         let data = try JSONEncoder().encode(snapshot)
@@ -50,14 +75,12 @@ package final class CheckpointStore {
         let staging = path + "." + UUID().uuidString
         let fd = open(staging, O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW_ANY | O_CLOEXEC, 0o600)
         guard fd >= 0 else { throw Self.failure }
+        let staged = Staged(store: self, staging: staging, data: data)
         let file = FileHandle(fileDescriptor: fd, closeOnDealloc: true)
-        defer { try? file.close(); unlink(staging) }
+        defer { try? file.close() }
         try file.write(contentsOf: data)
         try file.synchronize()
         try file.close()
-        guard try read() == previous else { throw POSIXError(.ESTALE) }
-        let flags: UInt32 = previous == nil ? UInt32(RENAME_EXCL) : 0
-        guard renamex_np(staging, path, flags) == 0 else { throw Self.failure }
-        previous = data
+        return staged
     }
 }

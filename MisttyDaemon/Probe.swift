@@ -14,6 +14,7 @@ enum Probe {
         let recovery: Bool?
         let coldJobs: Bool?
         let checkpoint: Bool?
+        let oversizedImport: Bool?
         let workspace: Bool?
         let pty: Bool?
         let stream: Bool?
@@ -32,7 +33,7 @@ enum Probe {
         guard let frame = readLine() else { throw CocoaError(.fileReadCorruptFile) }
         let request = try JSONDecoder().decode(Request.self, from: Data(frame.utf8))
         if request.registry == true || request.workspace == true || request.attention == true || request.clipboard == true
-            || request.recovery == true || request.coldJobs == true || request.checkpoint == true {
+            || request.oversizedImport == true || request.recovery == true || request.coldJobs == true || request.checkpoint == true {
             let root = URL(filePath: "/private/tmp/mistty-" + UUID().uuidString)
             try FileManager.default.createDirectory(at: root, withIntermediateDirectories: false,
                                                     attributes: [.posixPermissions: 0o700])
@@ -40,6 +41,7 @@ enum Probe {
             let fixture = RegistryProbe(root: root)
             let data: Data
             if request.recovery == true { data = try await fixture.recovery() }
+            else if request.oversizedImport == true { data = try await fixture.oversizedImport() }
             else if request.coldJobs == true { data = try await fixture.coldJobs() }
             else if request.checkpoint == true { data = try await fixture.checkpoint() }
             else if request.clipboard == true { data = try await fixture.clipboard() }

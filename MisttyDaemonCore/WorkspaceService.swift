@@ -56,10 +56,11 @@ package actor WorkspaceService {
         checkpoint = store
         defer { if revision == 0 { checkpoint = nil } }
         try model.restore(snapshot) { next in
+            let staged = decision == .restore ? nil : try checkpoint?.stage(snapshot)
             let commands = snapshot.commands(using: .load(home: launcher.home))
             try registry.reconcile(from: state, to: next, command: nil, bundleURL: bundleURL,
                                    launcher: launcher, restoring: commands) {
-                if decision != .restore { try checkpoint?.save(snapshot) }
+                try staged?.commit()
             }
             trackPendingAgents(in: next.panes)
         }

@@ -55,6 +55,14 @@ final class DaemonRecoveryTests: XCTestCase {
         }
     }
 
+    func testOversizedImportNeverRunsResumeCommand() throws {
+        let request = Data(#"{"chunks":[],"oversizedImport":true}"#.utf8)
+        let checks = try DaemonFixture.run(request, as: [String: Bool].self)
+        for key in ["rejected", "noLaunch", "sizeBeforeSpawn", "noCheckpoint", "noPublication", "discarded", "retry"] {
+            XCTAssertEqual(checks[key], true, key)
+        }
+    }
+
     func testColdJobsAndRecentWindow() throws {
         let checks = try DaemonFixture.run(Data(#"{"chunks":[],"coldJobs":true}"#.utf8), as: [String: Bool].self)
         for key in ["import", "claude", "codex", "completion", "cwd", "allowlist", "ids", "pending", "bound"] {
