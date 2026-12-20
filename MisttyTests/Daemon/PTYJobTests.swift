@@ -17,6 +17,8 @@ final class PTYJobTests: XCTestCase {
         let explicitCloseReaped: Bool
         let heldSlaveReaped: Bool
         let fullInputDelivered: Bool
+        let resizeRejected: Bool
+        let writerFailed: Bool
     }
 
     func testControllingTTYAndExit() throws {
@@ -37,5 +39,7 @@ final class PTYJobTests: XCTestCase {
         XCTAssertTrue(job.explicitCloseReaped)
         XCTAssertTrue(job.heldSlaveReaped)
         XCTAssertTrue(job.fullInputDelivered)
+        XCTAssertTrue(job.resizeRejected)
+        XCTAssertTrue(job.writerFailed)
     }
 }

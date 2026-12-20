@@ -68,6 +68,8 @@ extension Probe {
         let explicitCloseReaped: Bool
         let heldSlaveReaped: Bool
         let fullInputDelivered: Bool
+        let resizeRejected: Bool
+        let writerFailed: Bool
     }
 
     private static func probePTY() throws -> Report {
@@ -98,9 +100,18 @@ extension Probe {
         let missing = cwd.appendingPathComponent("missing")
         let failedExec = fails(missing.path, in: cwd)
         let failedDirectory = fails("/bin/sh", in: missing)
-        let forced = try PaneWorker(argv: ["/bin/sleep", "10"], cwd: cwd, env: env, size: size) { _ in }
+        let failures = OSAllocatedUnfairLock(initialState: [POSIXError]())
+        let forced = try PaneWorker(argv: ["/bin/sh", "-c", "stty raw -echo; echo waiting; exec sleep 10"],
+                                    cwd: cwd, env: env, size: size, onWriterFailure: { failure in
+            failures.withLock { $0.append(failure) }
+        }) { _ in }
+        try until { try forced.text().contains("waiting") }
+        try forced.write(Data(repeating: 97, count: 131072))
         forced.close()
         forced.close()
+        try until { failures.withLock { !$0.isEmpty } }
+        let writerFailed = forced.writerFailure?.code == .EPIPE &&
+            failures.withLock { $0.map(\.code) == [.EPIPE] }
         let explicitCloseReaped = reaped(forced.pid)
         let heldSlave = try PaneWorker(argv: ["/bin/sh", "-c", "trap '' HUP; sleep 3 & echo held; exit 0"],
                                        cwd: cwd, env: env, size: size) { _ in }
@@ -122,6 +133,12 @@ extension Probe {
         try until { try job.text().contains("READY>") }
         let foreground = job.foregroundGroup()
         try job.resize(GridSize(columns: 100, rows: 32, pixelWidth: 1000, pixelHeight: 640))
+        var resizeRejected = false
+        do {
+            try job.resize(GridSize(columns: 0, rows: 12, pixelWidth: 0, pixelHeight: 240))
+        } catch HeadlessTerminal.Failure.invalidConfiguration {
+            resizeRejected = true
+        }
         try job.write(Data("tty; stty size; sh -c 'echo child\"\"started; exec sleep 10'\n".utf8))
         try until {
             try job.text().contains("childstarted") && job.foregroundGroup() > 0 && job.foregroundGroup() != job.pid
@@ -143,7 +160,8 @@ extension Probe {
                       reaped: reaped(job.pid), failedExec: failedExec, failedDirectory: failedDirectory,
                       detachedWriterCompleted: try job.text().contains("drainedOK"),
                       explicitCloseReaped: explicitCloseReaped, heldSlaveReaped: heldSlaveReaped,
-                      fullInputDelivered: fullInputDelivered)
+                      fullInputDelivered: fullInputDelivered, resizeRejected: resizeRejected,
+                      writerFailed: writerFailed)
     }
 }
 #endif

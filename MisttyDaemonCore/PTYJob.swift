@@ -14,6 +14,8 @@ public final class PTYJob {
     let master: Int32
     private var closed = false
     private var pending = Data()
+    var hasPendingInput: Bool { !pending.isEmpty }
+    private(set) var writerFailure: POSIXError?
     private var reader: DispatchSourceRead?
     private var writer: DispatchSourceWrite?
     private let sources = DispatchGroup()
@@ -79,6 +81,7 @@ public final class PTYJob {
     }
 
     public func write(_ data: Data) throws {
+        if let writerFailure { throw writerFailure }
         guard !closed else { throw POSIXError(.EBADF) }
         guard !data.isEmpty else { return }
         guard data.count <= 4 * 1024 * 1024 - pending.count else { throw POSIXError(.ENOBUFS) }
@@ -95,8 +98,10 @@ public final class PTYJob {
             if n > 0 { pending.removeFirst(n); continue }
             if n < 0, errno == EINTR { continue }
             if n < 0, errno == EAGAIN, writer != nil { return }
+            let failure = POSIXError(n < 0 ? (.init(rawValue: errno) ?? .EIO) : .EIO)
+            writerFailure = failure
             pending.removeAll()
-            throw POSIXError(.EIO)
+            throw failure
         }
     }
 
@@ -125,6 +130,7 @@ public final class PTYJob {
         reader?.cancel()
         if pending.isEmpty { writer?.resume() }
         writer?.cancel()
+        if !pending.isEmpty { writerFailure = POSIXError(.EPIPE) }
         pending.removeAll()
         if reader == nil {
             Darwin.close(master)
