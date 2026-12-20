@@ -412,6 +412,7 @@ struct ContentView: View {
         }
       }
     }
+    .animation(.easeInOut(duration: 0.18), value: state.sidebarVisible)
     // (NSWindow registration handled in WindowRootView via WindowAccessor)
     .onAppear {
       if ctrlNavMonitor == nil {

@@ -232,6 +232,19 @@ final class HeadlessCLITests: HeadlessCLIFixture {
         try cli(paths, ["window", "close", "1"])
     }
 
+    func testVersionDistinguishesDaemonFromAttachedGUI() throws {
+        let paths = try start()
+        func version() throws -> String { String(decoding: try cli(paths, ["version"]), as: UTF8.self) }
+        let detached = try version()
+        XCTAssertTrue(detached.contains("misttyd: "), detached)
+        XCTAssertTrue(detached.contains("Mistty.app: not attached"), detached)
+        let (_, socket) = try connectGUI(paths)
+        defer { try? socket.close() }
+        let attached = try version()
+        XCTAssertTrue(attached.contains("Mistty.app: \(Handshake.build)"), attached)
+        XCTAssertTrue(attached.contains("misttyd: "), attached)
+    }
+
     func testFramingAndMissingTargets() throws {
         let paths = try start()
         let legacy = try request(paths, ["method": "getPane", "id": 9])

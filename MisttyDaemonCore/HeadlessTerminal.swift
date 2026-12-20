@@ -40,6 +40,8 @@ public final class HeadlessTerminal {
     private var effects: [TerminalEffect] = []
     private var focused = false
     private var outstandingPastes = 0
+    private var clipboardReadDenied = false
+    private var clipboardWriteDenied = false
     var clipboard: (ClipboardRequest.Operation, Bool) -> ClipboardDecision = { _, _ in .deny }
     private var replies: [Data] = []
 
@@ -62,6 +64,29 @@ public final class HeadlessTerminal {
 
     private init(owning handle: GhosttyTerminal) throws {
         terminal = handle
+        let size: GhosttyTerminalSizeFn = { terminal, _, report in
+            var columns: UInt16 = 0, rows: UInt16 = 0
+            var width: UInt32 = 0, height: UInt32 = 0
+            guard let report,
+                  ghostty_terminal_get(terminal, GHOSTTY_TERMINAL_DATA_COLS, &columns) == GHOSTTY_SUCCESS,
+                  ghostty_terminal_get(terminal, GHOSTTY_TERMINAL_DATA_ROWS, &rows) == GHOSTTY_SUCCESS,
+                  ghostty_terminal_get(terminal, GHOSTTY_TERMINAL_DATA_WIDTH_PX, &width) == GHOSTTY_SUCCESS,
+                  ghostty_terminal_get(terminal, GHOSTTY_TERMINAL_DATA_HEIGHT_PX, &height) == GHOSTTY_SUCCESS,
+                  columns > 0, rows > 0 else { return false }
+            report.pointee = GhosttySizeReportSize(rows: rows, columns: columns,
+                                                   cell_width: width / UInt32(columns),
+                                                   cell_height: height / UInt32(rows))
+            return true
+        }
+        let scheme: GhosttyTerminalColorSchemeFn = { terminal, _, scheme in
+            guard let scheme else { return false }
+            var background = GhosttyColorRgb()
+            let light = ghostty_terminal_get(terminal, GHOSTTY_TERMINAL_DATA_COLOR_BACKGROUND_DEFAULT,
+                                             &background) == GHOSTTY_SUCCESS &&
+                ghostty_color_perceived_luminance(&background) > 0.5
+            scheme.pointee = light ? GHOSTTY_COLOR_SCHEME_LIGHT : GHOSTTY_COLOR_SCHEME_DARK
+            return true
+        }
         let write: GhosttyTerminalWritePtyFn = { _, context, bytes, count in
             guard let context, let bytes else { return }
             let owner = Unmanaged<HeadlessTerminal>.fromOpaque(context).takeUnretainedValue()
@@ -103,6 +128,10 @@ public final class HeadlessTerminal {
                                             Unmanaged.passUnretained(self).toOpaque()))
         try Self.check(ghostty_terminal_set(handle, GHOSTTY_TERMINAL_OPT_WRITE_PTY,
                                             unsafeBitCast(write, to: UnsafeRawPointer.self)))
+        try Self.check(ghostty_terminal_set(handle, GHOSTTY_TERMINAL_OPT_SIZE,
+                                            unsafeBitCast(size, to: UnsafeRawPointer.self)))
+        try Self.check(ghostty_terminal_set(handle, GHOSTTY_TERMINAL_OPT_COLOR_SCHEME,
+                                            unsafeBitCast(scheme, to: UnsafeRawPointer.self)))
         try installClipboard()
         try Self.check(ghostty_terminal_set(handle, GHOSTTY_TERMINAL_OPT_BELL,
                                             unsafeBitCast(bell, to: UnsafeRawPointer.self)))
@@ -158,14 +187,9 @@ public final class HeadlessTerminal {
     }
     #endif
 
-    package func configure(_ policy: TerminalPolicy) throws {
-        var bytes = policy.scrollbackBytes
-        try Self.check(ghostty_terminal_set(terminal, GHOSTTY_TERMINAL_OPT_SCROLLBACK_MAX_BYTES, &bytes))
-        if var lines = policy.scrollbackLines {
-            try Self.check(ghostty_terminal_set(terminal, GHOSTTY_TERMINAL_OPT_SCROLLBACK_MAX_LINES, &lines))
-        } else {
-            try Self.check(ghostty_terminal_set(terminal, GHOSTTY_TERMINAL_OPT_SCROLLBACK_MAX_LINES, nil))
-        }
+    package func configure(_ policy: TerminalPolicy, updateDisplay: Bool = true) throws {
+        clipboardReadDenied = policy.clipboardReadDenied
+        clipboardWriteDenied = policy.clipboardWriteDenied
         var style = switch policy.cursorStyle {
         case "bar": GHOSTTY_TERMINAL_CURSOR_STYLE_BAR
         case "underline": GHOSTTY_TERMINAL_CURSOR_STYLE_UNDERLINE
@@ -175,6 +199,55 @@ public final class HeadlessTerminal {
         var blink = policy.blink
         try Self.check(ghostty_terminal_set(terminal, GHOSTTY_TERMINAL_OPT_DEFAULT_CURSOR_STYLE, &style))
         try Self.check(ghostty_terminal_set(terminal, GHOSTTY_TERMINAL_OPT_DEFAULT_CURSOR_BLINK, &blink))
+        guard updateDisplay else { return }
+        try applyColors(policy.colors)
+        var bytes = policy.scrollbackBytes
+        try Self.check(ghostty_terminal_set(terminal, GHOSTTY_TERMINAL_OPT_SCROLLBACK_MAX_BYTES, &bytes))
+        if var lines = policy.scrollbackLines {
+            try Self.check(ghostty_terminal_set(terminal, GHOSTTY_TERMINAL_OPT_SCROLLBACK_MAX_LINES, &lines))
+        } else {
+            try Self.check(ghostty_terminal_set(terminal, GHOSTTY_TERMINAL_OPT_SCROLLBACK_MAX_LINES, nil))
+        }
+    }
+
+    private func applyColors(_ colors: TerminalColors) throws {
+        func parse(_ value: String) -> GhosttyColorRgb? {
+            var rgb = GhosttyColorRgb()
+            return ghostty_color_parse(value, value.utf8.count, &rgb) == GHOSTTY_SUCCESS ? rgb : nil
+        }
+
+        var foreground = parse(colors.foreground) ?? GhosttyColorRgb(r: 255, g: 255, b: 255)
+        var background = parse(colors.background) ?? GhosttyColorRgb(r: 40, g: 44, b: 52)
+        try Self.check(ghostty_terminal_set(terminal, GHOSTTY_TERMINAL_OPT_COLOR_FOREGROUND, &foreground))
+        try Self.check(ghostty_terminal_set(terminal, GHOSTTY_TERMINAL_OPT_COLOR_BACKGROUND, &background))
+        if var cursor = parse(colors.cursor) {
+            try Self.check(ghostty_terminal_set(terminal, GHOSTTY_TERMINAL_OPT_COLOR_CURSOR, &cursor))
+        } else {
+            try Self.check(ghostty_terminal_set(terminal, GHOSTTY_TERMINAL_OPT_COLOR_CURSOR, nil))
+        }
+
+        var palette = Array(repeating: GhosttyColorRgb(), count: 256)
+        ghostty_color_palette_default(&palette)
+        var mask = GhosttyColorPaletteMask()
+        var modified = false
+        for entry in colors.palette {
+            var index: UInt8 = 0
+            var rgb = GhosttyColorRgb()
+            guard ghostty_color_parse_palette_entry(entry, entry.utf8.count, &index, &rgb) == GHOSTTY_SUCCESS
+            else { continue }
+            palette[Int(index)] = rgb
+            withUnsafeMutableBytes(of: &mask.bits) { $0[Int(index) / 8] |= 1 << (index % 8) }
+            modified = true
+        }
+        if modified, colors.generate {
+            palette.withUnsafeMutableBufferPointer { buffer in
+                ghostty_color_palette_generate(buffer.baseAddress, &mask, &background, &foreground,
+                                               colors.harmonious, buffer.baseAddress)
+            }
+        }
+        try palette.withUnsafeBufferPointer {
+            try Self.check(ghostty_terminal_set(terminal, GHOSTTY_TERMINAL_OPT_COLOR_PALETTE, $0.baseAddress))
+        }
     }
 
     public func resize(_ size: GridSize) throws {
@@ -300,7 +373,7 @@ extension HeadlessTerminal {
         reply.size = MemoryLayout<GhosttyClipboardWriteReply>.size
         reply.result = GHOSTTY_CLIPBOARD_WRITE_RESULT_DENIED
         defer { write.reply?(request, &reply) }
-        guard write.location == GHOSTTY_CLIPBOARD_LOCATION_STANDARD else { return }
+        guard !clipboardWriteDenied, write.location == GHOSTTY_CLIPBOARD_LOCATION_STANDARD else { return }
         let items = UnsafeBufferPointer(start: write.contents, count: write.contents_len)
         let textTypes = ["text/plain;charset=utf-8", "UTF8_STRING", "TEXT", "STRING"]
         let text = items.first { $0.mime.copied == "text/plain" } ?? items.first { textTypes.contains($0.mime.copied) }
@@ -318,7 +391,7 @@ extension HeadlessTerminal {
         let text = requested.contains { $0.copied == "text/plain" }
         let granted = read.granted && outstandingPastes == 1
         if read.granted, outstandingPastes > 0 { outstandingPastes -= 1 }
-        guard read.location == GHOSTTY_CLIPBOARD_LOCATION_STANDARD, text || read.list,
+        guard !clipboardReadDenied, read.location == GHOSTTY_CLIPBOARD_LOCATION_STANDARD, text || read.list,
               case let .allow(payload, available, _) = clipboard(.read(text: text, list: read.list), granted)
         else { read.reply?(request, &reply); return }
         reply.result = GHOSTTY_CLIPBOARD_READ_RESULT_SUCCESS

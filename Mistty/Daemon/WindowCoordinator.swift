@@ -214,10 +214,18 @@ private struct DaemonWindowRoot: View {
   let router: WindowCommandRouter
   let replica: WorkspaceReplica
   let config: ConfigStore
+  #if DEBUG
+    private let fixedGrid = DaemonMode.fixtureRoot != nil
+      && ProcessInfo.processInfo.environment["MISTTY_FIXTURE_FIXED_GRID"] == "1"
+  #endif
 
   var body: some View {
     ContentView(state: state, windowsStore: state.store, commandRouter: router, configStore: config)
       .applyTopSafeArea(style: config.config.ui.titleBarStyle)
+      #if DEBUG
+        .padding([.bottom, .trailing], state.fixtureInset)
+        .frame(width: fixedGrid ? 780 : nil, height: fixedGrid ? 540 : nil)
+      #endif
       .disabled(!replica.isReady)
       .overlay {
         if let message = replica.statusMessage {

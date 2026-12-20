@@ -17,6 +17,19 @@ struct ClipboardPayload: Equatable, Sendable {
 /// Bridges libghostty's multi-MIME clipboard C API. Mistty only serves the
 /// pasteboard's plain-text representation.
 enum GhosttyClipboard {
+  enum AccessKey: String {
+    case read = "clipboard-read"
+    case write = "clipboard-write"
+
+    func value(in config: ghostty_config_t?) -> String {
+      var value: UnsafePointer<CChar>?
+      guard let config, ghostty_config_get(config, &value, rawValue, UInt(rawValue.utf8.count)), let value else {
+        return "deny"
+      }
+      return String(cString: value)
+    }
+  }
+
   static let textMime = "text/plain"
 
   /// The core's `isTextMime` names, matched exactly (case-sensitive, no

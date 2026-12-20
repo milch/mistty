@@ -6,7 +6,7 @@ import MisttyShared
 struct VersionCommand: ParsableCommand {
     static let configuration = CommandConfiguration(
         commandName: "version",
-        abstract: "Print client (mistty-cli) and server (Mistty.app) versions."
+        abstract: "Print the CLI, Mistty app and daemon versions."
     )
 
     func run() {
@@ -17,7 +17,13 @@ struct VersionCommand: ParsableCommand {
             try client.ensureReachable()
             let data = try client.call("getVersion")
             let response = try JSONDecoder().decode(VersionResponse.self, from: data)
-            print("Mistty.app: \(response.version) (\(response.bundleIdentifier))")
+            if let build = response.daemonBuild {
+                let version = response.version == "unknown" ? build : response.version
+                print("misttyd: \(version) (\(response.bundleIdentifier))")
+                print("Mistty.app: \(response.guiBuild ?? "not attached")")
+            } else {
+                print("Mistty.app: \(response.version) (\(response.bundleIdentifier))")
+            }
         } catch IPCClientError.remoteError(let msg) where msg.contains("Unknown method") {
             // Server pre-dates the getVersion RPC. Distinguish from "not
             // running at all" because reinstall is the actionable fix.

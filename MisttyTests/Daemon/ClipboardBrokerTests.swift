@@ -20,6 +20,8 @@ final class ClipboardBrokerTests: XCTestCase {
         let paste: Bool
         let rechecked: Bool
         let focus: Bool
+        let blocked: Bool
+        let foreground: Bool
     }
 
     func testDisconnectWhilePrompted() throws {
@@ -40,10 +42,78 @@ final class ClipboardBrokerTests: XCTestCase {
         XCTAssertTrue(report.paste)
         XCTAssertTrue(report.rechecked)
         XCTAssertTrue(report.focus)
+        XCTAssertTrue(report.blocked)
+        XCTAssertTrue(report.foreground)
     }
 }
 
 extension ClipboardBrokerTests {
+    @MainActor
+    func testGhosttyDenialOverridesAllowRuleAndCancelsPendingWrites() throws {
+        let process = try JSONDecoder().decode(ClipboardProcess.self, from: Data(
+            #"{"pid":21,"group":21,"seconds":42,"microseconds":1,"executable":"fixture"}"#.utf8))
+        let attachment = UUID(), pane = PaneIdentity(id: 7)
+        var config = MisttyConfig()
+        var replies: [ClipboardDecision] = []
+        let channel = DaemonClient.Clipboard(attachment: attachment, config: { config },
+            read: { XCTFail("Unexpected read"); return nil }, write: { _ in XCTFail("Unexpected write") },
+            prompt: { _, _ in XCTFail("Unexpected prompt"); return nil },
+            reply: { replies.append($0.decision) })
+        func request(_ operation: ClipboardRequest.Operation) -> ClipboardRequest.Key {
+            let request = ClipboardRequest(attachment: attachment, pane: pane, session: 1,
+                                           process: process, operation: operation)
+            channel.receive(.request(request))
+            return request.key
+        }
+        let pending = request(.write(Data("pending".utf8)))
+        config = try MisttyConfig.parse("""
+            allow_clipboard_read = "allow"
+            [ghostty]
+            clipboard-read = "deny"
+            clipboard-write = "deny"
+            """)
+        channel.receive(.finished(pending, accepted: true))
+        _ = request(.read(text: true, list: false))
+        _ = request(.read(text: false, list: true))
+        _ = request(.write(Data("copied".utf8)))
+        XCTAssertEqual(replies, [.allow(text: nil, available: false, persistence: .once), .deny, .deny, .deny])
+    }
+
+    @MainActor
+    func testWritePromptRechecksResolvedGhosttyPolicy() throws {
+        let process = try JSONDecoder().decode(ClipboardProcess.self, from: Data(
+            #"{"pid":21,"group":21,"seconds":42,"microseconds":1,"executable":"fixture"}"#.utf8))
+        let attachment = UUID(), pane = PaneIdentity(id: 7)
+        var replies: [ClipboardDecision] = []
+        var changes: [String] = []
+        var access = "allow"
+        var completion: ((DaemonClient.Clipboard.Choice) -> Void)?
+        let channel = DaemonClient.Clipboard(attachment: attachment, config: { MisttyConfig() },
+            ghosttyAccess: { $0 == .write ? access : "deny" },
+            read: { XCTFail("Unexpected read"); return nil }, write: { changes.append($0) },
+            prompt: { _, done in completion = done; return nil },
+            reply: { replies.append($0.decision) })
+        let pending = ClipboardRequest(attachment: attachment, pane: pane, session: 1,
+                                       process: process, operation: .write(Data("pending".utf8)))
+        channel.receive(.request(pending))
+        access = "ask"
+        channel.receive(.finished(pending.key, accepted: true))
+        XCTAssertTrue(changes.isEmpty)
+        replies.removeAll()
+        for value in ["allowed", "canceled"] {
+            let request = ClipboardRequest(attachment: attachment, pane: pane, session: 1,
+                                           process: process, operation: .write(Data(value.utf8)))
+            completion = nil
+            channel.receive(.request(request))
+            XCTAssertFalse(changes.contains(value))
+            if value == "canceled" { access = "deny" }
+            try XCTUnwrap(completion)(.allowOnce)
+            channel.receive(.finished(request.key, accepted: true))
+        }
+        XCTAssertEqual(changes, ["allowed"])
+        XCTAssertEqual(replies, [.allow(text: nil, available: false, persistence: .once), .deny])
+    }
+
     @MainActor
     func testSessionPermissionRequiresAcknowledgementAndExpires() throws {
         let attachment = UUID(), pane = PaneIdentity(id: 7)

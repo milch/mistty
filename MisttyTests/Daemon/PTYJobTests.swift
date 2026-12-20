@@ -14,6 +14,7 @@ final class PTYJobTests: XCTestCase {
         let failedExec: Bool
         let failedDirectory: Bool
         let detachedWriterCompleted: Bool
+        let graceful, escalated, backgroundSurvived: Bool
         let explicitCloseReaped: Bool
         let heldSlaveReaped: Bool
         let fullInputDelivered: Bool
@@ -36,6 +37,9 @@ final class PTYJobTests: XCTestCase {
         XCTAssertTrue(job.failedExec)
         XCTAssertTrue(job.failedDirectory)
         XCTAssertTrue(job.detachedWriterCompleted)
+        XCTAssertTrue(job.graceful)
+        XCTAssertTrue(job.escalated)
+        XCTAssertTrue(job.backgroundSurvived)
         XCTAssertTrue(job.explicitCloseReaped)
         XCTAssertTrue(job.heldSlaveReaped)
         XCTAssertTrue(job.fullInputDelivered)

@@ -2,6 +2,7 @@ import AppKit
 import Foundation
 #if DEBUG
   import GhosttyKit
+  import IOSurface
 #endif
 import MisttyShared
 
@@ -72,7 +73,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
         do { welcome = try await launcher.connectOrStart(.GUI) }
         catch Startup.recovery {
           let alert = NSAlert()
-          alert.messageText = "Mistty daemon jobs were lost"
+          alert.messageText = "Restore the saved Mistty workspace?"
           alert.informativeText = "Restore the saved workspace with new jobs, or discard it and start fresh."
           alert.addButton(withTitle: "Restore Workspace")
           alert.addButton(withTitle: "Start Fresh")
@@ -101,6 +102,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
       }
       guard let welcome, let attachment = welcome.attachment,
             let socket = launcher.takeConnection() else { throw Startup.invalid }
+      client.onStop = { NSApp.terminate(nil) }
       coordinator.configure(client, attachment: attachment)
       try await client.attach(welcome: welcome, connection: socket, replica: coordinator.replica)
       if DaemonMode.fixtureRoot == nil {
@@ -189,6 +191,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
           coordinator.configure(client, attachment: attachment)
           try await client.attach(welcome: live, connection: socket, replica: coordinator.replica)
           welcome = live
+          _ = try? MisttyConfig.reload()
           return
         } catch is CancellationError {
           return
@@ -267,6 +270,18 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
         active.copyModeState = state
       } else if action == "leave-search" {
         active?.copyModeState = nil
+      } else if action == "pixel" {
+        var pixel: [UInt8] = []
+        if let image = surface?.layer?.contents as? IOSurface,
+           image.width > 0, image.height > 0, image.bytesPerElement == 4,
+           image.lock(options: .readOnly, seed: nil) == KERN_SUCCESS {
+          defer { image.unlock(options: .readOnly, seed: nil) }
+          let offset = image.bytesPerRow * (image.height / 2) + (image.width / 2) * 4
+          let bytes = image.baseAddress.advanced(by: offset).assumingMemoryBound(to: UInt8.self)
+          pixel = [bytes[2], bytes[1], bytes[0]]
+        }
+        guard let data = try? JSONEncoder().encode(pixel) else { exit(EX_DATAERR) }
+        FileHandle.standardOutput.write(data + [10])
       } else if action == "screen" {
         var info = stat()
         guard fstat(STDOUT_FILENO, &info) == 0, info.st_mode & S_IFMT == S_IFIFO else { exit(EX_USAGE) }
@@ -313,6 +328,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
           "popupInputBlocked": popupInputBlocked,
           "columns": surface?.viewportGridSize()?.cols ?? 0,
           "font": MisttyConfig.current.fontSize ?? -1,
+          "notifications": MisttyConfig.current.notifications.enabled,
           "menus": items.map(\.title),
           "build": Handshake.build,
           "owner": welcome?.build ?? "",
@@ -377,9 +393,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
         surface?.runBindingAction("scroll_to_top")
       } else if action == "bottom" {
         surface?.runBindingAction("scroll_to_bottom")
-      } else if action == "resize" {
-        window?.setContentSize(NSSize(width: 750, height: 500))
-        if let window { NotificationCenter.default.post(name: NSWindow.didChangeScreenNotification, object: window) }
+      } else if action == "resize" || action == "restore-size" {
+        store.activeWindow?.fixtureInset = action == "resize" ? 150 : 0
       } else if action == "reload" {
         NotificationCenter.default.post(name: .misttyReloadConfig, object: nil)
       } else if action == "close" {
@@ -397,7 +412,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
             NSApp.sendEvent(event)
           }
         }
-      } else if ["Split Pane Horizontally", "Reopen Closed Window"].contains(action),
+      } else if ["Split Pane Horizontally", "Reopen Closed Window", "Toggle Sidebar"].contains(action),
                 let item = items.first(where: { $0.title == action }), let selector = item.action,
                 let target = item.target as? DaemonMenu, target.validateMenuItem(item) {
         _ = NSApp.sendAction(selector, to: target, from: item)
@@ -455,7 +470,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
     alert.messageText = "Quit and End All Sessions?"
     let panes = status.panes == 1 ? "1 pane" : "\(status.panes) panes"
     let windows = status.windows == 1 ? "1 window" : "\(status.windows) windows"
-    alert.informativeText = "This will terminate all jobs in \(panes) across \(windows) and clear the saved workspace."
+    alert.informativeText = "This will close \(panes) across \(windows), end their shells and foreground jobs, and clear the saved workspace."
     alert.alertStyle = .warning
     alert.addButton(withTitle: "Cancel")
     alert.addButton(withTitle: "Quit and End All Sessions").hasDestructiveAction = true

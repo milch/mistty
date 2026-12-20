@@ -7,7 +7,12 @@ public struct VersionResponse: Codable, Sendable, Equatable {
     public let version: String
     public let bundleIdentifier: String
 
-    public init(version: String, bundleIdentifier: String) {
+    public let daemonBuild: String?
+    public let guiBuild: String?
+
+    public init(version: String, bundleIdentifier: String, daemonBuild: String? = nil, guiBuild: String? = nil) {
+        self.daemonBuild = daemonBuild
+        self.guiBuild = guiBuild
         self.version = version
         self.bundleIdentifier = bundleIdentifier
     }

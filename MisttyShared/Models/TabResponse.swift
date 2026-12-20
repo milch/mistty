@@ -6,13 +6,16 @@ public struct TabResponse: Codable, Sendable, PrintableByFormatter {
     public let title: String
     public let paneCount: Int
     public let paneIds: [Int]
+    public let attentionCount: Int?
 
-    public init(id: Int, window: Int, title: String, paneCount: Int, paneIds: [Int]) {
+    public init(id: Int, window: Int, title: String, paneCount: Int, paneIds: [Int],
+                attentionCount: Int? = nil) {
         self.id = id
         self.window = window
         self.title = title
         self.paneCount = paneCount
         self.paneIds = paneIds
+        self.attentionCount = attentionCount
     }
 
     public static func formatHeader() -> [String] {
@@ -22,6 +25,7 @@ public struct TabResponse: Codable, Sendable, PrintableByFormatter {
             "Title",
             "Panes",
             "Pane IDs",
+            "Attention",
         ]
     }
 
@@ -32,6 +36,7 @@ public struct TabResponse: Codable, Sendable, PrintableByFormatter {
             self.title,
             "\(self.paneCount)",
             self.paneIds.map { "\($0)" }.joined(separator: ", "),
+            attentionCount.map(String.init) ?? "-",
         ]
     }
 }

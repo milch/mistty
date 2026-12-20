@@ -22,12 +22,19 @@ public final class PTYJob {
     private var writer: DispatchSourceWrite?
     private let sources = DispatchGroup()
 
-    private init(pid: pid_t, master: Int32) {
+    private var suspended: Bool
+    private var writerPaused: Bool { suspended || pending.isEmpty }
+    private var closingGroups: Set<pid_t> = []
+    private var exitStatus: Int32?
+
+    private init(pid: pid_t, master: Int32, suspended: Bool) {
+        self.suspended = suspended
         self.pid = pid
         self.master = master
     }
 
-    public static func spawn(argv: [String], cwd: URL, env: [String: String], size: GridSize) throws -> PTYJob {
+    public static func spawn(argv: [String], cwd: URL, env: [String: String], size: GridSize,
+                             suspended: Bool = false) throws -> PTYJob {
         let environment = env.map { "\($0.key)=\($0.value)" }
         guard let path = argv.first, !path.isEmpty, cwd.isFileURL,
               size.columns > 0, size.rows > 0,
@@ -42,9 +49,16 @@ public final class PTYJob {
             throw POSIXError(.ENOMEM)
         }
         var fd: Int32 = -1
-        let pid = mistty_spawn(&fd, args, cwd.path, vars, size.window)
+        let pid = mistty_spawn(&fd, args, cwd.path, vars, size.window, suspended ? 1 : 0)
         guard pid > 0 else { throw POSIXError(.init(rawValue: errno) ?? .EIO) }
-        return PTYJob(pid: pid, master: fd)
+        return PTYJob(pid: pid, master: fd, suspended: suspended)
+    }
+
+    func resume() {
+        guard suspended, !closed else { return }
+        suspended = false
+        if kill(pid, SIGCONT) != 0 { kill(pid, SIGKILL) }
+        if !pending.isEmpty { writer?.resume() }
     }
 
     deinit { close() }
@@ -67,18 +81,19 @@ public final class PTYJob {
         writer.setCancelHandler { [sources] in sources.leave() }
         reader.activate()
         writer.activate()
-        if pending.isEmpty { writer.suspend() }
+        if writerPaused { writer.suspend() }
     }
 
     func read() -> Data? {
         guard !closed else { return nil }
-        var bytes = Data(count: 16384)
-        while true {
-            let n = bytes.withUnsafeMutableBytes { Darwin.read(master, $0.baseAddress, $0.count) }
-            if n > 0 { return bytes.prefix(n) }
-            if n < 0, errno == EINTR { continue }
-            if n == 0 || errno != EAGAIN { reader?.cancel() }
-            return nil
+        return withUnsafeTemporaryAllocation(of: UInt8.self, capacity: 16384) { buffer in
+            while true {
+                let n = Darwin.read(master, buffer.baseAddress, buffer.count)
+                if n > 0 { return Data(buffer.prefix(n)) }
+                if n < 0, errno == EINTR { continue }
+                if n == 0 || errno != EAGAIN { reader?.cancel() }
+                return nil
+            }
         }
     }
 
@@ -87,13 +102,14 @@ public final class PTYJob {
         guard !closed else { throw POSIXError(.EBADF) }
         guard !data.isEmpty else { return }
         guard data.count <= 4 * 1024 * 1024 - pending.count else { throw POSIXError(.ENOBUFS) }
-        if pending.isEmpty { writer?.resume() }
+        let paused = writerPaused
         pending.append(data)
+        if paused && !writerPaused { writer?.resume() }
         try flush()
     }
 
     func flush() throws {
-        guard !closed, !pending.isEmpty else { return }
+        guard !closed, !writerPaused else { return }
         defer { if pending.isEmpty { writer?.suspend() } }
         while !pending.isEmpty {
             let n = pending.withUnsafeBytes { Darwin.write(master, $0.baseAddress, $0.count) }
@@ -114,38 +130,78 @@ public final class PTYJob {
         }
     }
 
-    func reap(terminate: Bool) -> Int32? {
-        guard !closed else { return nil }
-        if terminate {
-            let group = foregroundGroup()
-            if group > 0, group != pid { kill(-group, SIGKILL) }
-            kill(-pid, SIGKILL)
-            kill(pid, SIGKILL)
-        }
-        var status: Int32 = -1
-        guard mistty_wait(pid, &status, terminate ? 1 : 0) != 0 else { return nil }
-        return status
+    func beginHangup() -> Bool {
+        guard !suspended, !closed else { return false }
+        closingGroups = [pid]
+        let foreground = foregroundGroup()
+        if foreground > 1 { closingGroups.insert(foreground) }
+        writer?.cancel()
+        if foreground > 1, foreground != pid { kill(-foreground, SIGHUP) }
+        kill(-pid, SIGHUP)
+        for group in closingGroups { kill(-group, SIGCONT) }
+        return true
     }
 
-    func releaseMaster(completion: @escaping @Sendable () -> Void = {}) {
+    func escalate() {
+        guard !closed else { return }
+        for group in closingGroups {
+            let members = ForegroundProcessResolver.pidsInPgroup(group)
+            if members.contains(where: { getsid($0) == pid }) { kill(-group, SIGKILL) }
+        }
+        closingGroups.removeAll()
+        if exitStatus == nil { kill(pid, SIGKILL) }
+    }
+
+    func reap(terminate: Bool) -> Int32? {
+        guard !closed else { return nil }
+        if terminate { escalate() }
+        if exitStatus == nil {
+            var status: Int32 = -1
+            guard mistty_wait(pid, &status, 0) != 0 else { return terminate ? -1 : nil }
+            exitStatus = status
+        }
+        if closingGroups.contains(where: { kill(-$0, 0) == 0 }) { return nil }
+        return exitStatus
+    }
+
+    private static func awaitExit(of pid: pid_t, completion: @escaping @Sendable (Int32) -> Void) {
+        let queue = DispatchQueue(label: "misttyd.reap")
+        queue.async {
+            let source = DispatchSource.makeProcessSource(identifier: pid, eventMask: .exit, queue: queue)
+            func check() {
+                guard !source.isCancelled else { return }
+                var status: Int32 = -1
+                guard mistty_wait(pid, &status, 0) != 0 else { return }
+                source.cancel()
+                completion(status)
+            }
+            source.setEventHandler(handler: check)
+            source.activate()
+            check()
+        }
+    }
+
+    func releaseMaster(status: Int32, completion: @escaping @Sendable (Int32) -> Void = { _ in }) {
         released.withLock { $0 = true }
         reader?.cancel()
-        if pending.isEmpty { writer?.resume() }
+        if writerPaused { writer?.resume() }
         writer?.cancel()
         if !pending.isEmpty { writerFailure = POSIXError(.EPIPE) }
         pending.removeAll()
-        if reader == nil {
+        let release: @Sendable () -> Void = { [master, pid] in
             Darwin.close(master)
-            completion()
-        } else {
-            sources.notify(queue: .global()) { [master] in
-                Darwin.close(master)
-                completion()
+            if status == -1 {
+                Self.awaitExit(of: pid, completion: completion)
+            } else {
+                completion(status)
             }
         }
+        if reader == nil { release() }
+        else { sources.notify(queue: .global(), execute: release) }
     }
 
     public func close() {
-        if reap(terminate: true) != nil { releaseMaster() }
+        _ = beginHangup()
+        if let status = reap(terminate: true) { releaseMaster(status: status) }
     }
 }

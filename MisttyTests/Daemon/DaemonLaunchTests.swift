@@ -49,6 +49,41 @@ final class DaemonLaunchTests: XCTestCase {
         return String(decoding: output, as: UTF8.self)
     }
 
+    func testDaemonEnabledByDefault() throws {
+        let root = try fixture()
+        let config = URL(filePath: root).appendingPathComponent(".config/mistty/config.toml")
+        XCTAssertTrue(MisttyConfig.default.daemonEnabled)
+        XCTAssertTrue(try MisttyConfig.loadThrowing(from: config).daemonEnabled)
+        XCTAssertTrue(try cli(root, ["pane", "active"], success: false).contains("daemon start"))
+
+        try FileManager.default.createDirectory(at: config.deletingLastPathComponent(), withIntermediateDirectories: true)
+        for contents in ["", "font_size = 14", "[daemon]", "[daemon]\nenabled = true"] {
+            try contents.write(to: config, atomically: true, encoding: .utf8)
+            XCTAssertTrue(try MisttyConfig.loadThrowing(from: config).daemonEnabled)
+            XCTAssertTrue(try cli(root, ["pane", "active"], success: false).contains("daemon start"))
+        }
+    }
+
+    func testMalformedConfigCannotEnableDaemon() throws {
+        let root = try fixture()
+        let config = URL(filePath: root).appendingPathComponent(".config/mistty/config.toml")
+        try FileManager.default.createDirectory(at: config.deletingLastPathComponent(), withIntermediateDirectories: true)
+        for contents in ["[daemon]\nenabled=false\n[broken", "[daemon]\nenabled='false'", "daemon=false"] {
+            try contents.write(to: config, atomically: true, encoding: .utf8)
+            XCTAssertTrue(try cli(root, ["pane", "active"], success: false).contains("Fixture is unavailable"))
+        }
+    }
+
+    func testDirectModeSurvivesConfigSave() throws {
+        let root = try fixture()
+        let config = URL(filePath: root).appendingPathComponent(".config/mistty/config.toml")
+        let direct = try MisttyConfig.parse("[daemon]\nenabled = false")
+        XCTAssertFalse(direct.daemonEnabled)
+        try direct.save(to: config)
+        XCTAssertFalse(try MisttyConfig.loadThrowing(from: config).daemonEnabled)
+        XCTAssertTrue(try cli(root, ["pane", "active"], success: false).contains("Fixture is unavailable"))
+    }
+
     func testRaceRecoveryAndVariantIsolation() async throws {
         let root = try fixture()
         let dev = DaemonPaths(fixtureRoot: root, dev: true)
@@ -58,7 +93,6 @@ final class DaemonLaunchTests: XCTestCase {
         try FileManager.default.createDirectory(at: config.deletingLastPathComponent(), withIntermediateDirectories: true)
         try "[daemon]\nenabled = true".write(to: config, atomically: true, encoding: .utf8)
         XCTAssertTrue(try MisttyConfig.loadThrowing(from: config).daemonEnabled)
-        XCTAssertFalse(MisttyConfig.default.daemonEnabled)
         try cli(root, ["agent", "register", "claude", "1"], success: false)
         try cli(root, ["daemon", "status"], success: false)
         let missing = try cli(root, ["pane", "active"], success: false)
@@ -88,7 +122,7 @@ final class DaemonLaunchTests: XCTestCase {
         let before = try launcher.status()
         XCTAssertEqual(before.panes, 1)
         XCTAssertEqual(getsid(before.pid), before.pid)
-        try " ".write(to: config, atomically: true, encoding: .utf8)
+        try "[daemon]\nenabled = false".write(to: config, atomically: true, encoding: .utf8)
         try cli(root, ["daemon", "start", "--fresh"])
         let unconfirmed = try cli(root, ["daemon", "stop"], success: false)
         XCTAssertTrue(unconfirmed.contains("1 pane"))
@@ -110,7 +144,7 @@ final class DaemonLaunchTests: XCTestCase {
         try cli(root, ["daemon", "start", "--restore"])
         XCTAssertNotEqual(try launcher.status().epoch, before.epoch)
         XCTAssertEqual(try launcher.status().panes, 2)
-        try cli(root, ["daemon", "stop", "--yes"])
+        try cli(root, ["daemon", "stop", "--yes", "--discard"])
         let empty = try JSONDecoder().decode(WorkspaceSnapshot.self, from: Data(contentsOf: URL(filePath: release.recovery)))
         XCTAssertTrue(empty.windows.isEmpty)
     }
@@ -138,6 +172,8 @@ final class DaemonLaunchTests: XCTestCase {
 
     func testDisabledModeAutoLaunchAfterStopButNotLoss() async throws {
         let root = try fixture()
+        let config = URL(filePath: root).appendingPathComponent(".config/mistty/config.toml")
+        try MisttyConfig.parse("[daemon]\nenabled = false").save(to: config)
         let paths = DaemonPaths(fixtureRoot: root)
         let launcher = DaemonLauncher(fixtureRoot: root, helper: Self.helper)
         _ = try await launcher.connectOrStart(.CLI)
@@ -315,6 +351,78 @@ final class DaemonLaunchTests: XCTestCase {
         }
         XCTAssertGreaterThanOrEqual(try launcher.status().revision, confirmation.revision + 2)
         try launcher.stop(confirmation)
+    }
+
+    func testSavedStopRefusesLegacyDaemonWithoutEndingJobs() throws {
+        let root = try fixture()
+        try cli(root, ["daemon", "start"])
+        try cli(root, ["window", "create"])
+        try cli(root, ["session", "create"])
+        let launcher = DaemonLauncher(fixtureRoot: root, helper: Self.helper)
+        let status = try launcher.status()
+        let payload = try JSONEncoder().encode(status)
+        var legacy = try XCTUnwrap(JSONSerialization.jsonObject(with: payload) as? [String: Any])
+        legacy.removeValue(forKey: "supportsSavedStop")
+        let previous = try JSONDecoder().decode(DaemonStatus.self, from: JSONSerialization.data(withJSONObject: legacy))
+        XCTAssertThrowsError(try launcher.stop(previous, preservingWorkspace: true)) {
+            XCTAssertEqual($0 as? Startup, .savedStopUnavailable)
+        }
+        XCTAssertEqual(try launcher.status().epoch, status.epoch)
+    }
+
+    func testCLIStopOffersRecoveryWithNewJobsAndFreshConfig() throws {
+        let root = try fixture()
+        let launcher = DaemonLauncher(fixtureRoot: root, helper: Self.helper)
+        try cli(root, ["daemon", "start"])
+        try cli(root, ["window", "create"])
+        try cli(root, ["session", "create", "--name", "recover-me"])
+        try cli(root, ["pane", "create", "--tab", "1", "--direction", "vertical"])
+        let before = try launcher.status()
+        func activePane() throws -> HeadlessCLIFixture.Target {
+            let response = try cli(root, ["pane", "active"])
+            return try JSONDecoder().decode(HeadlessCLIFixture.Target.self, from: Data(response.utf8))
+        }
+        let original = try activePane()
+        XCTAssertTrue(try cli(root, ["daemon", "stop"], success: false).contains("2 pane"))
+        XCTAssertEqual(try launcher.status().epoch, before.epoch)
+        try cli(root, ["daemon", "stop", "--yes"])
+        XCTAssertThrowsError(try launcher.status())
+        let config = URL(filePath: root).appendingPathComponent(".config/mistty/config.toml")
+        try FileManager.default.createDirectory(at: config.deletingLastPathComponent(), withIntermediateDirectories: true)
+        try "[[popup]]\nname = \"new-config\"\ncommand = \"/bin/cat\"".write(to: config, atomically: true, encoding: .utf8)
+        XCTAssertTrue(try cli(root, ["daemon", "start"], success: false).contains("--restore"))
+        try cli(root, ["daemon", "start", "--restore"])
+        let restored = try launcher.status()
+        XCTAssertNotEqual(restored.epoch, before.epoch)
+        XCTAssertEqual(restored.panes, 2)
+        XCTAssertTrue(try cli(root, ["session", "list"]).contains("recover-me"))
+        let current = try activePane()
+        XCTAssertEqual(current.id, original.id)
+        XCTAssertNotEqual(current.instance, original.instance)
+        try cli(root, ["popup", "toggle", "new-config"])
+        try cli(root, ["daemon", "stop", "--yes"])
+        try cli(root, ["daemon", "start", "--fresh"])
+        XCTAssertEqual(try launcher.status().panes, 0)
+    }
+
+    func testStopWaitsForAlreadyClosingJobs() throws {
+        let root = try fixture()
+        let launcher = DaemonLauncher(fixtureRoot: root, helper: Self.helper)
+        try cli(root, ["daemon", "start"])
+        try cli(root, ["window", "create"])
+        let command = #"/bin/sh -c 'trap "" HUP; echo $$ > "$HOME/job"; exec /bin/sleep 10'"#
+        try cli(root, ["session", "create", "--exec", command])
+        let file = URL(filePath: root).appendingPathComponent("job")
+        let deadline = ContinuousClock.now + .seconds(2)
+        while !FileManager.default.fileExists(atPath: file.path), ContinuousClock.now < deadline { usleep(5000) }
+        let pid = try XCTUnwrap(pid_t(String(contentsOf: file, encoding: .utf8).trimmingCharacters(in: .whitespacesAndNewlines)))
+        try cli(root, ["window", "close", "1"])
+        let status = try launcher.status()
+        XCTAssertEqual(status.panes, 0)
+        XCTAssertEqual(kill(pid, 0), 0)
+        try launcher.stop(status)
+        XCTAssertEqual(kill(pid, 0), -1)
+        XCTAssertEqual(errno, ESRCH)
     }
 
     func testFailedStopKeepsJobsAvailable() async throws {

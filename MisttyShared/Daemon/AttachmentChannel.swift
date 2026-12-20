@@ -25,6 +25,7 @@ package enum DaemonControl: AttachmentControl {
     case viewport(UUID, PaneCursor)
     case reloaded(UInt64)
     case reloadFailed
+    case stopped
     case snapshot(WorkspaceChange)
     case change(WorkspaceChange)
     case rejected(UUID, WorkspaceError)
@@ -39,16 +40,18 @@ package enum AttachmentFrame<Control: AttachmentControl>: Sendable {
         guard payload.count <= Control.maxSize else { throw POSIXError(.EMSGSIZE) }
         switch payload.first {
         case 0: self = .control(try JSONDecoder().decode(Control.self, from: payload.dropFirst()))
-        case 1: self = .pane(try PaneFrame(payload: Data(payload.dropFirst())))
+        case 1: self = .pane(try PaneFrame(payload: payload.dropFirst()))
         default: throw POSIXError(.EPROTO)
         }
     }
 
-    package func payload() throws -> Data {
-        let payload: Data
+    package func payload(compact: Bool = true) throws -> Data {
+        var payload: Data
         switch self {
         case .control(let value): payload = try Data([0]) + JSONEncoder().encode(value)
-        case .pane(let frame): payload = try Data([1]) + frame.payload()
+        case .pane(let frame):
+            payload = Data([1])
+            try frame.appendPayload(to: &payload, compact: compact)
         }
         guard payload.count <= Control.maxSize else { throw POSIXError(.EMSGSIZE) }
         return payload
@@ -64,9 +67,15 @@ package final class AttachmentChannel<Outbound: AttachmentControl, Inbound: Atta
     private let state = OSAllocatedUnfairLock(initialState: State())
     private let writer = DispatchQueue(label: "mistty.attachment.writer")
     private let socket: FileHandle
+    package let compact: Bool
 
-    package init(socket: FileHandle) throws {
+    package init(socket: FileHandle, compact: Bool = true) throws {
+        self.compact = compact
         try Startup.configure(socket.fileDescriptor)
+        var buffer = Int32(PaneFrame.maxChunk)
+        for option in [SO_SNDBUF, SO_RCVBUF] {
+            _ = setsockopt(socket.fileDescriptor, SOL_SOCKET, option, &buffer, socklen_t(MemoryLayout.size(ofValue: buffer)))
+        }
         self.socket = socket
     }
 
@@ -78,7 +87,7 @@ package final class AttachmentChannel<Outbound: AttachmentControl, Inbound: Atta
 
     package func enqueue(_ frame: AttachmentFrame<Outbound>,
                          completion: (@Sendable (Bool) -> Void)? = nil) -> Bool {
-        guard let payload = try? frame.payload() else { return false }
+        guard let payload = try? frame.payload(compact: compact) else { return false }
         let cost = max(payload.count, 4096)
         let reserved: Int
         switch frame {

@@ -156,7 +156,7 @@ def workspace(fixture, native):
     else:
         attached = jobs()
         require("5 pane" in refused(fixture, "daemon", "stop"), "Stop confirmation")
-        call("daemon", "stop", "--yes")
+        call("daemon", "stop", "--yes", "--discard")
     wait_for(lambda: gone(daemon), "End-all exit")
     wait_for(lambda: all(gone(pid) for pid in original), "Job teardown")
     require(not json.loads((root / "mistty-dev-recovery.json").read_text())["windows"], "Clear checkpoint")

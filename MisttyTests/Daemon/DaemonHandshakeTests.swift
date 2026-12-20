@@ -4,6 +4,16 @@ import Darwin
 import XCTest
 
 final class DaemonHandshakeTests: XCTestCase {
+    func testCompactFramesRequirePeerSupport() throws {
+        let hello = Hello(role: .gui)
+        let wire = try JSONEncoder().encode(hello)
+        var legacy = try XCTUnwrap(JSONSerialization.jsonObject(with: wire) as? [String: Any])
+        legacy.removeValue(forKey: "compactFrames")
+        let old = try JSONDecoder().decode(Hello.self, from: JSONSerialization.data(withJSONObject: legacy))
+        XCTAssertNil(try Handshake().negotiate(old).compactFrames)
+        XCTAssertEqual(try Handshake().negotiate(hello).compactFrames, true)
+    }
+
     func testCodecMatchesPrivateNativeBuild() throws {
         let root = URL(fileURLWithPath: #filePath).deletingLastPathComponent()
             .deletingLastPathComponent().deletingLastPathComponent()
@@ -279,10 +289,12 @@ final class DaemonHandshakeTests: XCTestCase {
         let hello = Hello(role: .gui)
         let old = try XCTUnwrap(handshake.negotiate(hello).attachment)
         handshake.revoke(old)
-        let current = try XCTUnwrap(handshake.negotiate(hello).attachment)
+        let current = try XCTUnwrap(handshake.negotiate(Hello(role: .gui, build: "2.0.0")).attachment)
         handshake.revoke(old)
         XCTAssertThrowsError(try handshake.negotiate(hello))
+        XCTAssertEqual(handshake.attachedBuild, "2.0.0")
         handshake.revoke(current)
+        XCTAssertNil(handshake.attachedBuild)
         XCTAssertNoThrow(try handshake.negotiate(hello))
     }
 }

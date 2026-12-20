@@ -1,7 +1,9 @@
 import json
 import re
 import statistics
+import subprocess
 import sys
+import time
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
@@ -18,8 +20,43 @@ awk 'BEGIN {
 }'
 while read -r line; do
     if [ "$line" = ping ]; then printf '\npong'; fi
+    case "$line" in
+        burst|load-4|load-16)
+            /usr/bin/perl -MTime::HiRes=clock_gettime,CLOCK_MONOTONIC,sleep -e '
+                my $block = ("\e[32mcompile\e[0m" . ("x" x 46) . "\n") x 128;
+                my ($rate) = $ARGV[0] =~ /load-(\d+)/;
+                my $blocks = $rate ? $rate * 128 * 4 : 1024;
+                my $start = clock_gettime(CLOCK_MONOTONIC);
+                $| = 1 if $rate;
+                for (1..$blocks) {
+                    print $block;
+                    next unless $rate;
+                    my $delay = $start + $_ / ($rate * 128) - clock_gettime(CLOCK_MONOTONIC);
+                    sleep($delay) if $delay > 0;
+                }
+                print "$ARGV[0]-complete\n";
+            ' "$line"
+            ;;
+    esac
 done
 """
+
+
+def cpu_seconds(pid):
+    value = subprocess.check_output(["/bin/ps", "-p", str(pid), "-o", "time="], text=True).strip()
+    return sum(float(field) * 60 ** i for i, field in enumerate(reversed(value.split(":"))))
+
+
+def sustained_output(fixture, client, daemon, rate):
+    gui_start, server_start = cpu_seconds(client), cpu_seconds(daemon)
+    start = time.monotonic()
+    fixture.call("pane", "run-command", f"load-{rate}", "--pane", "1")
+    response = fixture.response()
+    require(response == f"load-{rate}-complete".encode(), f"sustained output failed {response!r}")
+    elapsed = time.monotonic() - start
+    gui, server = cpu_seconds(client) - gui_start, cpu_seconds(daemon) - server_start
+    print(f"PASS sustained target_MiB_s={rate} output_MiB={rate * 4} elapsed_s={elapsed:.3f} "
+          f"gui_cpu_s={gui:.2f} daemon_cpu_s={server:.2f} total_cpu_s={gui + server:.2f}", flush=True)
 
 
 def measure(app, count, mode):
@@ -43,10 +80,18 @@ def measure(app, count, mode):
         detached = descriptors(daemon)
 
         with fixture.gui() as client:
-            samples = [json.loads(fixture.response()) for _ in range(count)]
+            samples = []
+            for _ in range(count):
+                response = fixture.response()
+                if response.startswith(b"rejected "):
+                    raise RuntimeError(response.decode())
+                samples.append(json.loads(response))
             require({row["pane"] for row in samples} == set(range(1, count + 1)), "visible panes")
             require(all(row["ready"] == (mode == "ready") and
                         (row["history_ns"] > 0) == (mode == "ready") for row in samples), "native decoder")
+            if count == 1 and mode == "full":
+                for rate in (4, 16):
+                    sustained_output(fixture, client, daemon, rate)
             daemon_fds, client_fds = descriptors(daemon), descriptors(client)
         call("daemon", "stop", "--yes")
         workers = [json.loads((fixture.root / f"pane-{i}.json").read_text()) for i in range(1, count + 1)]
@@ -61,11 +106,14 @@ def measure(app, count, mode):
         switch_ms = f"{statistics.median(switches):.3f}" if switches else "n/a"
         transfer, initialize, history = (statistics.median(row[key] for row in samples) / 1e6
                                          for key in ("transfer_ns", "initialize_ns", "history_ns"))
+        burst = ""
+        if count == 1 and mode == "full":
+            burst = f"burst_8MiB_ms={samples[0]['burst_ns'] / 1e6:.3f} "
         print(f"PASS {mode} panes={count} visible=1 history=10000 grid=24 "
               f"first_ms={samples[0]['frame_ns']/1e6:.3f} "
               f"transfer/init/history_ms_median={transfer:.3f}/{initialize:.3f}/{history:.3f} "
               f"switch_ms_median={switch_ms} input_ms_median/max={statistics.median(inputs):.3f}/{max(inputs):.3f} "
-              f"pause_ms_median/max={statistics.median(pauses):.3f}/{max(pauses):.3f} "
+              f"{burst}pause_ms_median/max={statistics.median(pauses):.3f}/{max(pauses):.3f} "
               f"snapshot_bytes_max={max(c['snapshot_bytes'] for c in cuts)} "
               f"daemon_peak_MiB={max(w['max_rss'] for w in workers)/2**20:.2f} "
               f"client_peak_MiB={samples[-1]['max_rss']/2**20:.2f} "

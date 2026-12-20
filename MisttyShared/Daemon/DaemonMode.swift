@@ -3,6 +3,8 @@ import TOMLKit
 import MachO
 
 package enum DaemonMode {
+    package static let defaultEnabled = true
+
     package static var fixtureRoot: String? {
         #if DEBUG || MISTTY_PROFILE
         if let root = ProcessInfo.processInfo.environment["MISTTY_FIXTURE_ROOT"] {
@@ -27,13 +29,21 @@ package enum DaemonMode {
     }
 
     package static func enabled(_ table: TOMLTable) -> Bool {
-        table["daemon"]?.table?["enabled"]?.bool ?? false
+        guard let value = table["daemon"] else { return defaultEnabled }
+        guard let settings = value.table else { return false }
+        guard let enabled = settings["enabled"] else { return defaultEnabled }
+        return enabled.bool ?? false
     }
 
     package static var enabled: Bool {
-        guard let contents = try? String(contentsOf: configURL, encoding: .utf8),
-              let table = try? TOMLTable(string: contents) else { return false }
-        return enabled(table)
+        do {
+            let contents = try String(contentsOf: configURL, encoding: .utf8)
+            return try enabled(TOMLTable(string: contents))
+        } catch CocoaError.fileReadNoSuchFile {
+            return defaultEnabled
+        } catch {
+            return false
+        }
     }
 
     package static var executable: URL {

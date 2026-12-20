@@ -21,7 +21,12 @@ package actor WorkspaceService {
     package nonisolated let epoch: UUID
     let launcher: JobLauncher
     let bundleURL: URL
-    let version: VersionResponse
+    private let daemonVersion: String
+    private let bundleIdentifier: String
+    var version: VersionResponse {
+        VersionResponse(version: daemonVersion, bundleIdentifier: bundleIdentifier,
+                        daemonBuild: Handshake.build, guiBuild: handshake.attachedBuild)
+    }
     var popups: [PopupDefinition] { config.popups }
     private lazy var registry = PaneRegistry(epoch: epoch, handshake: handshake, clipboard: clipboard,
                                              policy: config.terminal) { [weak self] pane, event in
@@ -36,9 +41,9 @@ package actor WorkspaceService {
         self.launcher = launcher
         self.bundleURL = bundleURL
         let info = Bundle(url: bundleURL)?.infoDictionary
-        version = VersionResponse(version: info?["CFBundleShortVersionString"] as? String ?? "unknown",
-                                  bundleIdentifier: info?["CFBundleIdentifier"] as? String ?? "unknown")
-        config = (try? DaemonConfig(home: launcher.home)) ?? DaemonConfig()
+        daemonVersion = info?["CFBundleShortVersionString"] as? String ?? "unknown"
+        bundleIdentifier = info?["CFBundleIdentifier"] as? String ?? "unknown"
+        config = (try? DaemonConfig(home: launcher.home, bundleURL: bundleURL)) ?? DaemonConfig()
     }
 
     deinit { metadataTask?.cancel() }
@@ -102,7 +107,7 @@ package actor WorkspaceService {
     }
 
     private var upgradeAction: UpgradeAction {
-        guard registry.count == 0, pendingExits.isEmpty else { return .keepOwner }
+        guard registry.count == 0, pendingExits.isEmpty, registry.closing.wait(timeout: .now()) == .success else { return .keepOwner }
         return handshake.upgradeAction(activeSessions: state.sessions.count)
     }
 
@@ -121,7 +126,7 @@ package actor WorkspaceService {
         return true
     }
 
-    func manage(stop: DaemonStatus?) throws(Handshake.Failure) -> DaemonStatus {
+    func manage(stop: DaemonStatus?, preserveWorkspace: Bool) async throws(Handshake.Failure) -> DaemonStatus {
         let current = DaemonStatus(epoch: epoch, revision: revision, windows: state.windows.count,
                                    panes: state.panes.count, pid: getpid(), action: upgradeAction)
         guard !stopping else { throw .shutdownFailed }
@@ -130,16 +135,22 @@ package actor WorkspaceService {
               stop.panes == current.panes, (model.endAllRevision...revision).contains(stop.revision)
         else { throw .changed }
         guard let checkpoint else { throw .shutdownFailed }
-        do { try checkpoint.save(.empty) }
-        catch { throw .shutdownFailed }
+        do {
+            let snapshot = preserveWorkspace ? try state.snapshot(capture: capture) : .empty
+            try checkpoint.save(snapshot)
+        } catch { throw .shutdownFailed }
         stopping = true
         metadataTask?.cancel()
-        for pane in state.panes { registry.close(pane.identity) }
+        registry.close(state.panes.map(\.identity))
+        await withCheckedContinuation { done in
+            registry.closing.notify(queue: .global()) { done.resume() }
+        }
         return stop
     }
 
     private func flushMetadata() {
         guard !stopping else { return }
+        if config.refreshAppearance() { registry.reloadConfig(config.terminal) }
         for pane in pendingExits { closeExitedPane(pane) }
         guard let checkpoint, !state.tabs.isEmpty, pendingExits.isEmpty else { return }
         do {
@@ -193,13 +204,13 @@ package actor WorkspaceService {
         self.panes = panes
     }
 
-    func reloadConfig(attachment: UUID? = nil) throws {
+    func reloadConfig(attachment: UUID? = nil, onAttach: Bool = false) throws {
         if let attachment, attachment != handshake.currentAttachment { throw WorkspaceError.invalidOperation }
-        do { config = try DaemonConfig(home: launcher.home) }
+        do { config = try DaemonConfig(home: launcher.home, bundleURL: bundleURL) }
         catch { throw MisttyIPC.error(.operationFailed, "Could not reload config.toml") }
         clipboard.invalidatePolicy()
         registry.reloadConfig(config.terminal)
-        panes?.didReload(registry.configRevision)
+        if !onAttach { panes?.didReload(registry.configRevision) }
     }
 
     package var workerCount: Int { registry.count }

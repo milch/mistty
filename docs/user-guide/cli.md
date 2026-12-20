@@ -7,17 +7,40 @@ The Homebrew cask puts `mistty-cli` on your `PATH` automatically. A source build
 ```sh
 mistty-cli --help                  # top-level help
 mistty-cli session --help          # help for a noun
-mistty-cli version                 # client + running-app versions
+mistty-cli version                 # CLI, daemon and attached app versions
 ```
+
+## Daemon lifecycle
+
+Inside Mistty, `type -a mistty-cli` lists the available CLI versions. If Homebrew takes precedence, run `"$GHOSTTY_BIN_DIR/mistty-cli" daemon --help` to check the bundled one. From Terminal.app, unset `MISTTY_SOCKET` and use the CLI in the intended app's `Contents/MacOS` directory. Development and release have separate daemons.
+
+| Goal | Command or action |
+| --- | --- |
+| Keep jobs running while closing the GUI | Cmd+Q |
+| Inspect the owner, epoch and pane count | `mistty-cli daemon status` |
+| Apply supported config changes to a running workspace | `mistty-cli config reload` |
+| Start a daemon without a GUI | `mistty-cli daemon start` |
+| Check what a stop will end | `mistty-cli daemon stop` asks for confirmation when windows exist. An empty daemon stops immediately. |
+| Save the workspace, close all panes and quit the attached GUI | `mistty-cli daemon stop --yes` |
+| Restart from a saved layout with new jobs | Reopen Mistty and choose **Restore Workspace**, or use `mistty-cli daemon start --restore` |
+| Discard a saved layout at startup | Choose **Start Fresh** or use `mistty-cli daemon start --fresh` |
+| Close all panes and erase recovery on stop | `mistty-cli daemon stop --yes --discard` or **Quit and End All Sessions…** |
+
+**Run `daemon stop` from Terminal.app to read the final response.** Stopping closes every pane, including the one issuing the command if you run it inside Mistty. When closing a pane, Mistty sends `SIGHUP` to the shell and foreground process groups. After 300 ms it sends `SIGKILL` to any remaining members of those groups. Background jobs in separate process groups that ignore hangup can keep running.
+
+Recovery uses the [restore rules](configuration.md#restorecommand--state-restoration). It starts new jobs and cannot recover unsaved changes, scrollback or connections to surviving background processes. A failed checkpoint save leaves the daemon running. The updated CLI refuses a recoverable stop of an older daemon that cannot save a populated workspace on shutdown.
 
 ## Output and IDs
 
-Commands print human-readable text to a terminal and **JSON when piped** (so `| jq` works). Force the format with `--format json` (or `--format text`).
+Window, session, tab and pane queries print human-readable text to a terminal and **JSON when piped**. Use `--format human` or `--format json` to choose explicitly.
 
 ```sh
 mistty-cli session list | jq '.[].id'
 mistty-cli session list --format json
+mistty-cli session list | jq '.[] | select(.attentionCount > 0)'
 ```
+
+The **Attention** column (`attentionCount` in JSON) counts panes needing attention in each window, session or tab, including hidden tabs. A pane counts once if it has an unread completion, a pending notification or an agent waiting for input. Reviewing a waiting pane clears its unread flag, but it still needs attention until the agent resumes. Use `mistty-cli pane list --tab ID` to see each pane's `needsAttention`, `unread` and `status`. Listing items leaves them unread. Older servers may omit the count, shown as `-`.
 
 Most commands take a numeric ID. Where an ID accepts `0`, that means "the active one" (active pane, active session). Many commands default to the active target when the ID is omitted.
 
@@ -115,9 +138,9 @@ mistty-cli popup toggle scratch
 | Command | Description |
 |---|---|
 | `config show` | Print the resolved Ghostty configuration Mistty forwards |
-| `config reload [--config <path>]` | Tell the running app to re-read `~/.config/mistty/config.toml` |
+| `config reload` | Reload supported settings in the daemon and any attached GUI |
 
-`config reload` is the scriptable equivalent of the `reload_config` shortcut — handy after editing your config from elsewhere.
+Run `config reload` to apply edits immediately, even while the GUI is closed. See [which settings require a restart](configuration.md#reloading).
 
 ## debug
 
@@ -137,4 +160,4 @@ mistty-cli debug state | jq '.windows[].sessions[].tabs[].panes[].id'
 mistty-cli version
 ```
 
-Prints the `mistty-cli` client version alongside the running `Mistty.app` server version — a quick way to confirm the CLI is talking to the app you expect.
+Prints the CLI version, the running `misttyd` version and the attached `Mistty.app` build. After an upgrade the GUI can be newer than the daemon that owns your jobs. With the GUI closed, the app line says `not attached`. Direct mode reports the CLI and app versions.

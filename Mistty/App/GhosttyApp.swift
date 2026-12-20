@@ -302,11 +302,18 @@ private let confirmReadClipboardCallback: ghostty_runtime_confirm_read_clipboard
 /// Clipboard write callback. Writes the text representation picked by
 /// `GhosttyClipboard.text(in:)` (the data is length-delimited, not
 /// NUL-terminated); other representations are ignored.
-private let writeClipboardCallback: ghostty_runtime_write_clipboard_cb = {
+let writeClipboardCallback: ghostty_runtime_write_clipboard_cb = {
   userdata, location, content, count, confirm in
-  if let userdata, Unmanaged<TerminalSurfaceView>.fromOpaque(userdata).takeUnretainedValue().isRemoteSurface { return }
   guard let text = GhosttyClipboard.text(in: GhosttyClipboard.contents(content, count: count))
   else { return }
+  if let userdata, Unmanaged<TerminalSurfaceView>.fromOpaque(userdata).takeUnretainedValue().isRemoteSurface {
+    guard Thread.isMainThread, !confirm else { return }
+    MainActor.assumeIsolated {
+      TerminalSurfaceView.pasteboard.clearContents()
+      TerminalSurfaceView.pasteboard.setString(text, forType: .string)
+    }
+    return
+  }
   let pasteboard = NSPasteboard.general
   pasteboard.clearContents()
   pasteboard.setString(text, forType: .string)
@@ -514,6 +521,14 @@ final class GhosttyAppManager {
       return String(format: "%02x%02x%02x", color.r, color.g, color.b)
     }
   #endif
+
+  func clipboardAccess(_ key: GhosttyClipboard.AccessKey) -> String {
+    key.value(in: config)
+  }
+
+  func applyConfig(to surface: ghostty_surface_t) {
+    if let config { ghostty_surface_update_config(surface, config) }
+  }
 
   func reloadConfig() {
     guard let app = self.app else { return }

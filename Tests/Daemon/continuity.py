@@ -8,6 +8,7 @@ import shutil
 import signal
 import subprocess
 import sys
+import time
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
@@ -42,10 +43,22 @@ def workspace(*argv):
         fixture.cleanup()
 
 
-def wait_screen(fixture, label, condition):
+def wait_screen(fixture, label, condition, stable=False):
+    grid = since = None
+
     def inspect():
+        nonlocal grid, since
         state = fixture.inspect("screen")
-        return state and condition(state) and state
+        if not state or not condition(state):
+            grid = None
+            return None
+        if stable:
+            size = state["columns"], state["rows"]
+            if grid != size:
+                grid, since = size, time.monotonic()
+            if time.monotonic() - since < .25:
+                return None
+        return state
     return wait_for(inspect, label)
 
 
@@ -80,17 +93,23 @@ def editor(nvim):
                     wait_screen(fixture, "editor alternate screen", lambda s: "[No Name]" in s["viewport"])
                     fixture.action("edit")
                 state = wait_screen(fixture, "unsaved edit", lambda s: "misty" in s["viewport"]
-                                    and "INSERT" in s["viewport"] and "shell-1" not in s["screen"])
+                                    and len(s["viewport"].splitlines()) == s["rows"]
+                                    and "INSERT" in s["viewport"].splitlines()[-1] and "shell-1" not in s["screen"], stable=True)
                 require(identities() == before, "process identity changed")
                 if cycle < 2:
                     continue
                 fixture.action("resize")
-                resized = wait_screen(fixture, "alternate screen resize", lambda s: s["rows"] != state["rows"]
-                                      and s["columns"] != state["columns"] and "misty" in s["viewport"]
+                resized = wait_screen(fixture, "alternate screen resize", lambda s: s["rows"] < state["rows"]
+                                      and s["columns"] < state["columns"] and "misty" in s["viewport"]
                                       and len(s["viewport"].splitlines()) == s["rows"]
-                                      and "INSERT" in s["viewport"].splitlines()[-1])
+                                      and "INSERT" in s["viewport"].splitlines()[-1], stable=True)
                 fixture.action("append")
                 wait_screen(fixture, "live edit after resize", lambda s: "mistyproof" in s["viewport"])
+                fixture.action("restore-size")
+                wait_screen(fixture, "edit after growing", lambda s: s["rows"] > resized["rows"]
+                            and s["columns"] > resized["columns"] and "mistyproof" in s["viewport"]
+                            and len(s["viewport"].splitlines()) == s["rows"]
+                            and "INSERT" in s["viewport"].splitlines()[-1], stable=True)
                 fixture.action("exit")
                 wait_screen(fixture, "shell return", lambda s: "shell-returned" in s["viewport"]
                             and "shell-1\n" not in s["viewport"])
@@ -130,6 +149,7 @@ def detached_descriptors(daemon):
 def writer():
     script = Path(__file__).resolve().with_name("counter.py")
     with workspace(sys.executable, "-IB", script) as (fixture, daemon, child):
+        fixture.env["MISTTY_FIXTURE_FIXED_GRID"] = "1"
         root = fixture.root
         before = identity(child)
         observe(f"counter {before}")
@@ -141,14 +161,15 @@ def writer():
         baseline = detached_descriptors(daemon)
         with attach(fixture):
             batch(0)
-            wait_screen(fixture, "live counter", lambda s: f"row{BATCH - 1:05d}" in s["viewport"])
+            initial = wait_screen(fixture, "live counter", lambda s: f"row{BATCH - 1:05d}" in s["viewport"], stable=True)
         wait_for(lambda: descriptors(daemon) == baseline, "first attachment descriptor leak")
         require(children(daemon) == [child] and not children(child), "unexpected baseline children")
         for cycle in range(1, CYCLES + 1):
             batch(cycle)
             with attach(fixture, forced=cycle % 2 == 1):
                 last = f"row{(cycle + 1) * BATCH - 1:05d}"
-                state = wait_screen(fixture, "restored counter", lambda s: last in s["viewport"])
+                state = wait_screen(fixture, "restored counter", lambda s: last in s["viewport"]
+                                    and s["rows"] == initial["rows"] and s["columns"] == initial["columns"])
                 require(identity(child) == before, "counter identity changed")
             wait_for(lambda: descriptors(daemon) == baseline, "descriptor leak")
             require(children(daemon) == [child] and not children(child), "child leak")

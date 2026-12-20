@@ -9,7 +9,7 @@ package struct ClipboardProcess: Codable, Equatable, Sendable {
 
     package init?(group: pid_t) {
         guard group > 0,
-              let process = ForegroundProcessResolver.current(foregroundPgid: group)
+              let process = ForegroundProcessResolver.current(foregroundPgid: group, followForks: false)
                 ?? ForegroundProcessResolver.describe(pid: group),
               getpgid(process.pid) == group,
               let start = AgentLaunch.liveStartTime(of: process.pid)

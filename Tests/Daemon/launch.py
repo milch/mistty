@@ -76,7 +76,6 @@ class Fixture:
         subprocess.run(["codesign", "--verify", "--deep", "--strict", self.app], check=True)
         self.cli.symlink_to(self.app / "Contents/MacOS/mistty-cli")
         self.config.parent.mkdir(parents=True)
-        self.config.write_text("[daemon]\nenabled=true\n")
 
     def call(self, *args):
         return subprocess.check_output([self.cli, *args], cwd=self.root, env=self.env,
@@ -229,6 +228,23 @@ def workspace():
             wait_for(lambda: fixture.inspect()["windows"] == [1], "New Window via Cmd+N")
             fixture.call("session", "create", "--exec", "/bin/cat")
             wait_for(lambda: fixture.inspect()["mounted"] == [1], "CLI to GUI")
+            wait_for(lambda: fixture.inspect()["rendered"], "Terminal geometry")
+            time.sleep(.3)
+            original = fixture.inspect()["columns"]
+            for _ in range(2):
+                if fixture.inspect()["key"] != 1:
+                    print("SKIP sidebar menu without key focus", file=sys.stderr)
+                    break
+                widths = {fixture.inspect()["columns"]}
+                fixture.action("Toggle Sidebar")
+                deadline = time.monotonic() + .5
+                while time.monotonic() < deadline:
+                    widths.add(fixture.inspect()["columns"])
+                    time.sleep(.01)
+                require(len(widths - {0}) > 2, f"Expected animated sidebar, saw {widths}")
+            else:
+                require(fixture.inspect()["columns"] == original, "Restored sidebar width")
+                print("PASS sidebar animates in both directions")
             if fixture.inspect()["key"] == 1:
                 fixture.action("Split Pane Horizontally")
             else:
@@ -257,6 +273,93 @@ def workspace():
             require(fixture.inspect()["windows"] == [3, 4], "Reattach windows")
             require(fixture.inspect()["panes"] == 2, "Reattach layout")
         print("PASS bundled workspace menus, close, reopen and reattach")
+    finally:
+        fixture.cleanup()
+
+
+def detached_config():
+    fixture = Fixture()
+    try:
+        fixture.prepare()
+        call = fixture.call
+        def configure(name, font):
+            fixture.config.write_text(
+                f'font_size={font}\n[ghostty]\nenv="MISTTY_QA={name}"\n'
+                f'[[popup]]\nname="{name}"\ncommand="/bin/cat"\n')
+
+        def check_shell(expected):
+            call("pane", "run-command", 'printf "env-%s\\n" "$MISTTY_QA"')
+            wait_for(lambda: "env-" + expected in call("pane", "get-text"), "Shell environment")
+
+        configure("before", 13)
+        with fixture.gui():
+            call("session", "create", "--directory", str(fixture.root))
+            wait_for(lambda: fixture.inspect()["rendered"], "Initial terminal")
+            before = json.loads(call("pane", "active"))
+        configure("after", 15)
+        with fixture.gui():
+            require(fixture.inspect()["font"] == 15, "Fresh GUI font")
+            call("popup", "toggle", "after")
+            wait_for(lambda: len(fixture.inspect()["mounted"]) == 2, "New popup on reattach")
+            call("popup", "toggle", "after")
+            wait_for(lambda: fixture.inspect()["mounted"] == [1], "Popup hidden")
+            after = json.loads(call("pane", "active"))
+            require(before["instance"] == after["instance"] and before["epoch"] == after["epoch"], "Same job")
+            check_shell("before")
+            call("tab", "create", "--session", "1")
+            check_shell("after")
+            attachment = fixture.inspect()["attachment"]
+            configure("reconnect", 14)
+            fixture.action("disconnect")
+            wait_for(lambda: fixture.inspect()["attachment"] not in ("", attachment), "Reconnected")
+            wait_for(lambda: fixture.inspect()["font"] == 14, "Refresh GUI config on reconnect")
+            call("popup", "toggle", "reconnect")
+            wait_for(lambda: len(fixture.inspect()["mounted"]) == 2, "Updated popup on reconnect")
+        print("PASS detached config refresh, GUI reconnect and launch-only environment")
+    finally:
+        fixture.cleanup()
+
+
+def theme_and_history():
+    fixture = Fixture()
+    try:
+        fixture.prepare()
+        call = fixture.call
+        theme = '[ghostty]\ntheme="3024 Day"\n'
+        fixture.config.write_text(theme)
+        call("daemon", "start")
+        call("window", "create")
+        call("session", "create", "--exec", "sh -c 'stty -echo; echo history-marker; seq 1 500; echo ready; cat'")
+
+        def rendered(light):
+            pixels = fixture.inspect("pixel")
+            return len(pixels) == 3 and (min(pixels) > 220 if light else max(pixels) < 100)
+
+        def has_history(enabled):
+            screen = fixture.inspect("screen").get("screen", "")
+            return "ready" in screen and ("history-marker" in screen) == enabled
+
+        with fixture.gui():
+            wait_for(lambda: has_history(True) and rendered(True), "Light theme and history on attachment")
+            call("tab", "create", "--session", "1", "--exec", "/bin/cat")
+            wait_for(lambda: fixture.inspect()["mounted"] == [2] and rendered(True), "Light theme on creation")
+            call("pane", "focus", "1")
+            wait_for(lambda: has_history(True) and rendered(True), "Light theme on reveal")
+            call("pane", "run-command", "\x1b]11;#010203\x07")
+            wait_for(lambda: rendered(False), "Program background override")
+            call("pane", "focus", "2")
+            wait_for(lambda: fixture.inspect()["mounted"] == [2] and rendered(True), "Other pane theme")
+            call("pane", "focus", "1")
+            wait_for(lambda: has_history(True) and rendered(False), "Program override survives reveal")
+            call("pane", "run-command", "\x1b]111\x07")
+            wait_for(lambda: rendered(True), "Program reset restores configured theme")
+            fixture.config.write_text("scrollback_lines=0\n")
+            call("config", "reload")
+            wait_for(lambda: has_history(False) and rendered(False), "Visible history cleared on reload")
+            call("pane", "run-command", "history-marker" + "\nline" * 500 + "\nready-again")
+            wait_for(lambda: "ready-again" in fixture.inspect("screen").get("screen", ""), "Output after reload")
+            require(has_history(False), "Visible history stays disabled")
+        print("PASS native theme on attach, create, reveal and reload, visible history limit")
     finally:
         fixture.cleanup()
 
@@ -324,6 +427,13 @@ def native():
             fixture.action("scroll")
             wait_for(lambda: shown("fixture-top"), "Scroll to top")
             wait_for(lambda: "fixture-top" in call("pane", "get-text"), "CLI scrolled viewport")
+            fixture.action("search")
+            wait_for(lambda: fixture.inspect()["matches"] > 0, "Search while scrolled")
+            fixture.config.write_text("font_size=13\nsidebar_visible=false\n[notifications]\nenabled=false\n")
+            call("config", "reload")
+            wait_for(lambda: not fixture.inspect()["notifications"], "GUI received UI-only reload")
+            require(fixture.inspect()["matches"] > 0 and shown("fixture-top"), "Reload preserved search and scroll")
+            fixture.action("leave-search")
             fixture.action("bottom")
             wait_for(lambda: "fixture-bottom" in call("pane", "get-text"), "CLI live grid")
             fixture.action("disconnect")
@@ -353,6 +463,8 @@ def native():
 
 
 if __name__ == "__main__":
+    detached_config()
+    theme_and_history()
     native()
     workspace()
     survival(False)

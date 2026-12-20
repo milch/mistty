@@ -67,6 +67,9 @@ def upgrade(fixture):
         done
     ''')
 
+    def gui_running():
+        return subprocess.check_output(["just", "_gui-running", fixture.app], text=True).strip()
+
     def owner():
         return int(re.search(r"pid (\d+)", call("daemon", "status"))[1])
 
@@ -75,6 +78,7 @@ def upgrade(fixture):
 
     with fixture.gui():
         initial = fixture.inspect()
+        require(gui_running() == "running", "Installer waits for the active frontend")
         require(initial["build"] == initial["owner"] == OLD, "Old builds")
         require(initial["codec"] == FIRST_RELEASE_CODEC,
                 "A codec change requires a previous supported daemon fixture and tested reader")
@@ -88,6 +92,7 @@ def upgrade(fixture):
         job, = children(daemon)
         process = identity(job)
 
+    require(gui_running() == "stopped", "Installer ignores the detached daemon")
     endpoints = [fixture.root / f"mistty-dev{suffix}.sock" for suffix in ("", "-gui")]
     sockets = [path.stat().st_ino for path in endpoints]
     checkpoint = fixture.root / "mistty-dev-recovery.json"
@@ -105,6 +110,8 @@ def upgrade(fixture):
 
     with fixture.gui():
         state = fixture.inspect()
+        versions = call("version")
+        require(f"misttyd: {OLD}" in versions and f"Mistty.app: {NEW}" in versions, "Separate GUI and daemon versions")
         require(state["build"] == NEW and state["owner"] == OLD, "New GUI with old owner")
         wait_for(mounted, "Old snapshot in new GUI")
         require(owner() == daemon and identity(job) == process, "No command replay")

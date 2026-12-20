@@ -19,6 +19,29 @@ final class DetachedAttentionTests: HeadlessCLIFixture {
         let effects: Bool
     }
 
+    func testAttentionCountsIncludeHiddenPanesAndStayScoped() throws {
+        struct Row: Decodable { let attentionCount: Int? }
+        let paths = try startPane()
+        try cli(paths, ["pane", "create", "--tab", "1", "--direction", "horizontal"])
+        try cli(paths, ["tab", "create", "--session", "1"])
+        try cli(paths, ["session", "create"])
+        try cli(paths, ["window", "create"])
+        try cli(paths, ["pane", "status", "needs-input", "--pane", "1"])
+        try cli(paths, ["pane", "status", "done", "--pane", "2"])
+        func counts(_ args: [String]) throws -> [Int?] {
+            try call(paths, args, as: [Row].self).map(\.attentionCount)
+        }
+        XCTAssertEqual(try counts(["tab", "list", "--session", "1"]), [2, 0])
+        XCTAssertEqual(try counts(["session", "list"]), [2, 0])
+        XCTAssertEqual(try counts(["window", "list"]), [2, 0])
+        let text = String(decoding: try cli(paths, ["session", "list", "--format", "human"]), as: UTF8.self)
+        XCTAssertTrue(text.contains("Attention"), text)
+        try cli(paths, ["pane", "status", "working", "--pane", "2"])
+        for scope in ["tab", "session", "window"] {
+            XCTAssertEqual(try call(paths, [scope, "get", "1"], as: Row.self).attentionCount, 1)
+        }
+    }
+
     func testTwoAgentsAndLateReview() throws {
         let report = try DaemonFixture.run(Data(#"{"chunks":[],"attention":true}"#.utf8), as: Report.self)
         let first = report.first, second = report.second

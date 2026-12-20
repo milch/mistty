@@ -26,6 +26,7 @@ public final class PaneWorker: @unchecked Sendable {
     private let onWriterFailure: @Sendable (POSIXError) -> Void
     private var finished = false
     private var closed = false
+    private var closing: DispatchGroup?
     private var onDismiss: (@Sendable () -> Void)?
     private var latestTitle: String?
     public let epoch: UUID
@@ -43,7 +44,7 @@ public final class PaneWorker: @unchecked Sendable {
     public init(argv: [String], cwd: URL, env: [String: String], size: GridSize,
                 epoch: UUID = UUID(), identity: PaneIdentity = PaneIdentity(id: 1, instance: UUID()),
                 handshake: Handshake? = nil, clipboard: ClipboardBroker? = nil,
-                initialBytes: Data = Data(), configRevision: UInt64 = 0,
+                initialBytes: Data = Data(), suspended: Bool = false, configRevision: UInt64 = 0,
                 policy: TerminalPolicy? = nil,
                 onEffects: @escaping @Sendable () -> Void = {},
                 onDismiss: (@Sendable () -> Void)? = nil,
@@ -57,7 +58,7 @@ public final class PaneWorker: @unchecked Sendable {
         self.identity = identity
         terminal = try HeadlessTerminal(size: size)
         if let policy { try terminal.configure(policy) }
-        job = try PTYJob.spawn(argv: argv, cwd: cwd, env: env, size: size)
+        job = try PTYJob.spawn(argv: argv, cwd: cwd, env: env, size: size, suspended: suspended)
         self.size = size
         self.onDismiss = onDismiss
         self.onWriterFailure = onWriterFailure
@@ -79,6 +80,10 @@ public final class PaneWorker: @unchecked Sendable {
             }
             finish(terminate: false)
         }
+    }
+
+    func resume() {
+        queue.sync { job.resume() }
     }
 
     deinit { process.cancel() }
@@ -108,8 +113,9 @@ public final class PaneWorker: @unchecked Sendable {
     func reload(_ revision: UInt64, policy: TerminalPolicy) {
         queue.async { [self] in
             do {
-                try terminal.configure(policy)
-                try applyEvent(.policy(revision: revision))
+                let needsSnapshot = configRevision != revision
+                try terminal.configure(policy, updateDisplay: needsSnapshot)
+                if needsSnapshot { try applyEvent(.policy(revision: revision)) }
             } catch { subscription?.stop(.terminalFailure) }
         }
     }
@@ -143,6 +149,7 @@ public final class PaneWorker: @unchecked Sendable {
     }
 
     private func writeInput(_ data: Data) throws {
+        guard !closed else { throw POSIXError(.EPIPE) }
         if finished, let dismiss = onDismiss, !data.isEmpty {
             onDismiss = nil
             notifications.async(execute: dismiss)
@@ -164,6 +171,7 @@ public final class PaneWorker: @unchecked Sendable {
     }
 
     private func flush() {
+        guard !closed else { return }
         do { try job.flush() }
         catch { recordFailure(error as? POSIXError ?? POSIXError(.EIO)) }
     }
@@ -222,9 +230,10 @@ public final class PaneWorker: @unchecked Sendable {
         }
     }
 
-    public func unsubscribe(_ stream: PaneSubscription) {
-        stream.stop()
+    public func unsubscribe(_ stream: PaneSubscription, drainInput: Bool = false) {
+        if drainInput { stream.hide() } else { stream.stop() }
         queue.async { [self] in
+            if drainInput { stream.stop() }
             if subscription === stream { subscription = nil }
         }
     }
@@ -343,8 +352,21 @@ public final class PaneWorker: @unchecked Sendable {
     }
 
     public func close() {
+        let group = DispatchGroup()
+        close(in: group)
+        group.wait()
+    }
+
+    func close(in group: DispatchGroup) {
         clipboard?.bind(identity, session: nil)
-        queue.sync {
+        group.enter()
+        queue.async { [self] in
+            guard !closed else { group.leave(); return }
+            closed = true
+            if job.hasPendingInput { recordFailure(POSIXError(.EPIPE)) }
+            onDismiss = nil
+            subscription?.stop()
+            subscription = nil
             #if MISTTY_PROFILE
             var usage = rusage()
             if let root = DaemonMode.fixtureRoot, getrusage(RUSAGE_SELF, &usage) == 0 {
@@ -353,24 +375,46 @@ public final class PaneWorker: @unchecked Sendable {
                 try? JSONSerialization.data(withJSONObject: report).write(to: path)
             }
             #endif
-            closed = true
-            onDismiss = nil
-            finish(terminate: true)
-            subscription?.stop()
-            subscription = nil
+            guard !finished else { group.leave(); return }
+            closing = group
+            if job.beginHangup() {
+                queue.asyncAfter(deadline: .now() + .milliseconds(300)) { [self] in
+                    if !finished { forceClose() }
+                }
+            } else {
+                forceClose()
+            }
+        }
+    }
+
+    private func forceClose() {
+        job.escalate()
+        finish(terminate: false)
+        if !finished {
+            queue.asyncAfter(deadline: .now() + .milliseconds(100)) { [self] in finish(terminate: true) }
         }
     }
 
     private func drain() {
-        for _ in 0..<64 {
-            guard let data = job.read() else { break }
-            try? applyEvent(.output(data))
+        var reads = 64
+        while reads > 0, var batch = job.read() {
+            reads -= 1
+            if closed { continue }
+            while reads > 0, batch.count < 64 * 1024, let bytes = job.read() {
+                reads -= 1
+                batch.append(bytes)
+            }
+            try? applyEvent(.output(batch))
         }
     }
 
     private func finish(terminate: Bool) {
         guard !finished, let status = job.reap(terminate: terminate) else { return }
         finished = true
+        defer {
+            closing?.leave()
+            closing = nil
+        }
         clipboard?.bind(identity, session: nil)
         process.cancel()
         drain()
@@ -378,7 +422,7 @@ public final class PaneWorker: @unchecked Sendable {
             try? applyEvent(.output(Data("\r\nPress any key to close.\r\n".utf8)))
         }
         if job.hasPendingInput { recordFailure(POSIXError(.EPIPE)) }
-        job.releaseMaster { [notifications, onExit] in
+        job.releaseMaster(status: status) { [notifications, onExit] status in
             notifications.async { onExit(status) }
         }
     }

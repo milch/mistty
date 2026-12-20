@@ -7,6 +7,7 @@ protocol RemoteSurfaceSink: AnyObject {
                  geometry: @escaping @MainActor (GridSize) -> Void) -> Bool
     func mount()
     func discard()
+    func pasteTooLarge(limit: Int)
     func apply(_ frame: PaneFrame) -> Bool
 }
 
@@ -20,7 +21,7 @@ extension GridSize {
 @MainActor
 final class RemoteSurface {
     enum Failure: Error {
-        case invalidStream, jobChanged, disconnected, resync(PaneFrame.Reason)
+        case invalidStream, jobChanged, disconnected, policyChanged, resync(PaneFrame.Reason)
     }
 
     private enum Phase {
@@ -55,7 +56,11 @@ final class RemoteSurface {
     @discardableResult
     func paste(_ text: Data, from cursor: PaneCursor) -> Bool {
         guard case .live = phase, let attachment, let send, cursor == cut,
-              !text.isEmpty, text.count <= ClipboardRequest.maxBytes else { return false }
+              !text.isEmpty else { return false }
+        guard text.count <= ClipboardRequest.maxBytes else {
+            sink.pasteTooLarge(limit: ClipboardRequest.maxBytes)
+            return false
+        }
         return send(PaneFrame(cursor: cursor, kind: .paste(attachment: attachment), bytes: text))
     }
 
@@ -84,14 +89,16 @@ final class RemoteSurface {
                 throw Failure.invalidStream
             }
             switch frame.kind {
-            case .policy: break
+            case .policy:
+                lastSequence = frame.cursor.sequence
+                throw Failure.policyChanged
             case .geometry(let size):
                 guard size.validForRemoteSurface, sink.apply(frame) else { throw Failure.invalidStream }
             case .output:
                 guard !frame.bytes.isEmpty, sink.apply(frame) else { throw Failure.invalidStream }
             default: throw Failure.invalidStream
             }
-            lastSequence = frame.cursor.sequence
+            lastSequence = frame.lastSequence
             return
         }
         guard frame.cursor == cut else { throw Failure.invalidStream }

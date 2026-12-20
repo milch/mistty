@@ -13,6 +13,7 @@ package final class PaneRegistry {
     private let clipboard: ClipboardBroker?
     private let notify: @Sendable (PaneIdentity, Event) -> Void
     private(set) var configRevision: UInt64 = 0
+    let closing = DispatchGroup()
     private var policy: TerminalPolicy
     private var workers: [PaneIdentity: PaneWorker] = [:]
 
@@ -31,12 +32,16 @@ package final class PaneRegistry {
     package func worker(_ pane: PaneIdentity) -> PaneWorker? { workers[pane] }
 
     func reloadConfig(_ policy: TerminalPolicy) {
+        guard self.policy != policy else { return }
+        let needsSnapshot = self.policy.colors != policy.colors
+            || self.policy.scrollbackBytes != policy.scrollbackBytes
+            || self.policy.scrollbackLines != policy.scrollbackLines
         self.policy = policy
-        configRevision += 1
+        if needsSnapshot { configRevision += 1 }
         for worker in workers.values { worker.reload(configRevision, policy: policy) }
     }
 
-    package func start(_ pane: PaneIdentity, settings: LaunchSettings) throws {
+    package func start(_ pane: PaneIdentity, settings: LaunchSettings, suspended: Bool = false) throws {
         guard workers[pane] == nil else { throw WorkspaceError.invalidOperation }
         let wait = settings.waitAfterCommand
         let dismiss: @Sendable () -> Void = { [notify] in notify(pane, .dismissed) }
@@ -44,7 +49,8 @@ package final class PaneRegistry {
                                     env: settings.environment, size: settings.size,
                                     epoch: epoch, identity: pane,
                                     handshake: handshake, clipboard: clipboard,
-                                    initialBytes: settings.initialBytes, configRevision: configRevision,
+                                    initialBytes: settings.initialBytes, suspended: suspended,
+                                    configRevision: configRevision,
                                     policy: policy, onEffects: { [notify] in notify(pane, .effects) },
                                     onDismiss: wait ? dismiss : nil) {
             [notify] status in notify(pane, .exited(status: status, wait: wait))
@@ -54,12 +60,16 @@ package final class PaneRegistry {
 
     package func close(_ pane: PaneIdentity) {
         clipboard?.bind(pane, session: nil)
-        workers.removeValue(forKey: pane)?.close()
+        workers.removeValue(forKey: pane)?.close(in: closing)
     }
 
-    func reconcile(from old: WorkspaceState, to next: WorkspaceState,
-                   command: WorkspaceCommand?, bundleURL: URL, launcher: JobLauncher,
-                   restoring: [Int: String] = [:], commit: () throws -> Void) throws {
+    func close(_ panes: some Sequence<PaneIdentity>) {
+        for pane in panes { close(pane) }
+    }
+
+    package func reconcile(from old: WorkspaceState, to next: WorkspaceState,
+                           command: WorkspaceCommand?, bundleURL: URL, launcher: JobLauncher,
+                           restoring: [Int: String] = [:], commit: () throws -> Void) throws {
         let existing = Set(old.panes.map(\.identity))
         let removed = existing.subtracting(next.panes.map(\.identity))
         var started: [PaneIdentity] = []
@@ -77,7 +87,7 @@ package final class PaneRegistry {
                                                 bundleURL: bundleURL, lastSize: pane.size)
                     started.append(pane.identity)
                     clipboard?.bind(pane.identity, session: session.id)
-                    try start(pane.identity, settings: launcher.prepare(request))
+                    try start(pane.identity, settings: launcher.prepare(request), suspended: true)
                 }
                 for popup in session.popups where !existing.contains(popup.pane.identity) {
                     let pane = popup.pane
@@ -87,15 +97,16 @@ package final class PaneRegistry {
                                                 bundleURL: bundleURL, lastSize: pane.size)
                     started.append(pane.identity)
                     clipboard?.bind(pane.identity, session: session.id)
-                    try start(pane.identity, settings: launcher.prepare(request))
+                    try start(pane.identity, settings: launcher.prepare(request), suspended: true)
                 }
             }
             try commit()
+            for pane in started { workers[pane]?.resume() }
         } catch {
             started.forEach(close)
             throw error
         }
-        removed.forEach(close)
+        close(removed)
         for session in next.sessions {
             for pane in session.tabs.flatMap(\.panes) where existing.contains(pane.identity) {
                 clipboard?.bind(pane.identity, session: session.id)

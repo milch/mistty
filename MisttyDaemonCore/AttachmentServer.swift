@@ -148,11 +148,16 @@ public final class AttachmentServer: Sendable {
             Task {
                 defer { done.signal() }
                 var reply = Handshake.Reply(result)
-                do { reply.status = try await workspace.manage(stop: hello.stop) }
-                catch { reply = Handshake.Reply(.failure(error as? Handshake.Failure ?? .shutdownFailed)) }
+                do {
+                    reply.status = try await workspace.manage(stop: hello.stop, preserveWorkspace: hello.preserveWorkspace == true)
+                } catch { reply = Handshake.Reply(.failure(error as? Handshake.Failure ?? .shutdownFailed)) }
                 let stopping = hello.stop != nil && reply.status != nil
-                if stopping && !owner.withdrawEndpoints() {
-                    reply = Handshake.Reply(.failure(.withdrawalFailed))
+                if stopping {
+                    if owner.withdrawEndpoints() {
+                        await workspace.panes?.notifyStopped()
+                    } else {
+                        reply = Handshake.Reply(.failure(.withdrawalFailed))
+                    }
                 }
                 if let data = try? JSONEncoder().encode(reply) {
                     UnixSocket.sendFrame(fd: fd, payload: data)

@@ -6,10 +6,10 @@ import XCTest
 
 @MainActor
 final class IncrementalHistoryTests: XCTestCase {
-    private func withApp(test: String = #function, _ body: (ghostty_app_t) throws -> Void) throws {
+    private func withApp(test: String = #function, clipboard: Bool = false, _ body: (ghostty_app_t) throws -> Void) throws {
         let name = String(test.prefix { $0 != "(" })
         if ProcessInfo.processInfo.environment["MISTTY_HISTORY_TEST"] != name {
-            let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+            let root = URL(filePath: "/private/tmp/mistty-" + UUID().uuidString)
             try FileManager.default.createDirectory(at: root, withIntermediateDirectories: false,
                                                     attributes: [.posixPermissions: 0o700])
             defer { try? FileManager.default.removeItem(at: root) }
@@ -18,7 +18,8 @@ final class IncrementalHistoryTests: XCTestCase {
             child.arguments = ["xctest", "-XCTest", "MisttyTests.IncrementalHistoryTests/\(name)",
                                Bundle(for: Self.self).bundlePath]
             child.environment = [
-                "MISTTY_HISTORY_TEST": name, "HOME": root.path, "CFFIXED_USER_HOME": root.path,
+                "MISTTY_HISTORY_TEST": name, "MISTTY_FIXTURE_ROOT": root.path,
+                "HOME": root.path, "CFFIXED_USER_HOME": root.path,
                 "XDG_STATE_HOME": root.path, "TMPDIR": root.path, "PATH": "/usr/bin:/bin"
             ]
             child.currentDirectoryURL = root
@@ -45,6 +46,7 @@ final class IncrementalHistoryTests: XCTestCase {
         defer { ghostty_config_free(config) }
         ghostty_config_finalize(config)
         var runtime = Self.runtimeConfig()
+        if clipboard { runtime.write_clipboard_cb = writeClipboardCallback }
         let app = try XCTUnwrap(ghostty_app_new(&runtime, config))
         defer { ghostty_app_free(app) }
         try body(app)
@@ -99,6 +101,42 @@ final class IncrementalHistoryTests: XCTestCase {
             endCol: Int(size.columns) - 1, pointTag: GHOSTTY_POINT_SCREEN))
         return State(grid: grid, cursor: CGPoint(x: x, y: y), history: history)
     }
+
+    #if DEBUG
+    func testNativeClipboardAccessUsesResolvedConfig() async throws {
+        try withApp { _ in
+            let root = URL(filePath: try XCTUnwrap(DaemonMode.fixtureRoot))
+            let file = root.appendingPathComponent("ghostty.conf")
+            try Data("clipboard-read = deny\nclipboard-write = ask\n".utf8).write(to: file)
+            let config = try XCTUnwrap(ghostty_config_new())
+            defer { ghostty_config_free(config) }
+            ghostty_config_load_file(config, file.path)
+            ghostty_config_finalize(config)
+            XCTAssertEqual(GhosttyClipboard.AccessKey.read.value(in: config), "deny")
+            XCTAssertEqual(GhosttyClipboard.AccessKey.write.value(in: config), "ask")
+        }
+    }
+
+    func testRemoteSelectionCopiesLocallyWithoutReplayingProgramWrites() async throws {
+        try withApp(clipboard: true) { app in
+            let board = TerminalSurfaceView.pasteboard
+            guard DaemonMode.fixtureRoot != nil, board.name != .general else { return XCTFail("Private board required") }
+            board.clearContents()
+            board.setString("unchanged", forType: .string)
+            defer { board.releaseGlobally() }
+            let selected = try view(app, snapshot(), progressive: false)
+            defer { selected.tearDownSurface() }
+            let native = try XCTUnwrap(selected.remote)
+            XCTAssertTrue(native.feed(Data([0xAC]) + Data("\u{1B}]52;c;YQ==\u{07}".utf8)))
+            ghostty_app_tick(app)
+            XCTAssertEqual(board.string(forType: .string), "unchanged")
+            selected.selectAll(nil)
+            let action = "copy_to_clipboard"
+            XCTAssertTrue(ghostty_surface_binding_action(native.surface, action, UInt(action.utf8.count)))
+            XCTAssertTrue(board.string(forType: .string)?.contains("row-10024") == true)
+        }
+    }
+    #endif
 
     func testReadyThenLiveThenHistory() async throws {
         try withApp { app in

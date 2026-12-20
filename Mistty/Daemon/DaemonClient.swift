@@ -12,9 +12,21 @@ final class DaemonClient {
     private var buffered = 0
     var viewport: ((PaneCursor) -> String?)?
     var onReload: ((UInt64?) -> Void)?
+    var onStop: (() -> Void)?
 
     @MainActor
     private final class Inbox {
+        var deliver: ((PaneFrame) throws -> Void)?
+        func consume(_ frame: PaneFrame) throws -> Bool {
+            guard let deliver else { return false }
+            switch frame.kind {
+            case .output, .geometry, .snapshotChunk:
+                try deliver(frame)
+                return true
+            default: return false
+            }
+        }
+
         let generation = UUID()
         var cursor: PaneCursor?
         var frames: [PaneFrame?] = []
@@ -31,7 +43,7 @@ final class DaemonClient {
               !replica.isAttached else {
             throw RemoteSurface.Failure.invalidStream
         }
-        let channel = try Channel(socket: connection)
+        let channel = try Channel(socket: connection, compact: welcome.compactFrames == true)
         self.channel = channel
         do {
             let frame = try await Self.next(channel, deadline: .now() + 10)
@@ -52,15 +64,18 @@ final class DaemonClient {
             if self.channel === channel { disconnect() }
             throw error
         }
-        Task { [weak self] in
-            do {
-                while true {
-                    let frame = try await Self.next(channel)
+        DispatchQueue.global(qos: .userInitiated).async { [weak self] in
+            let slots = DispatchSemaphore(value: 4)
+            while true {
+                slots.wait()
+                let result = Result { try channel.read() }
+                DispatchQueue.main.async { [weak self] in
+                    defer { slots.signal() }
                     guard let self, self.channel === channel else { return }
-                    try receive(frame, replica: replica)
+                    do { try self.receive(result.get(), replica: replica) }
+                    catch { self.disconnect() }
                 }
-            } catch {
-                if self?.channel === channel { self?.disconnect() }
+                if case .failure = result { return }
             }
         }
     }
@@ -91,6 +106,7 @@ final class DaemonClient {
             }
         case .control(.reloaded(let revision)): onReload?(revision)
         case .control(.reloadFailed): onReload?(nil)
+        case .control(.stopped): onStop?()
         case .control(.viewport(let id, let cursor)):
             let current = inboxes[cursor.pane]?.cursor == cursor
             let text = current ? viewport?(cursor) : nil
@@ -104,6 +120,13 @@ final class DaemonClient {
                   cursor.epoch == welcome?.epoch else { return }
             if case .published = frame.kind { inbox.cursor = cursor }
             if let waiting = inbox.waiting {
+                do {
+                    if try inbox.consume(frame) { return }
+                } catch {
+                    inbox.waiting = nil
+                    waiting.resume(throwing: error)
+                    return
+                }
                 inbox.waiting = nil
                 waiting.resume(returning: frame)
                 return
@@ -119,9 +142,11 @@ final class DaemonClient {
         }
     }
 
-    func subscribe(_ pane: PaneIdentity) async throws -> AsyncThrowingStream<PaneFrame, Error> {
+    func subscribe(_ pane: PaneIdentity, deliver: ((PaneFrame) throws -> Void)? = nil)
+        async throws -> AsyncThrowingStream<PaneFrame, Error> {
         guard let channel, inboxes[pane] == nil, let welcome else { throw RemoteSurface.Failure.invalidStream }
         let inbox = Inbox()
+        inbox.deliver = deliver
         guard channel.enqueue(.control(.subscribe(pane, generation: inbox.generation))) else {
             throw RemoteSurface.Failure.disconnected
         }
@@ -142,9 +167,14 @@ final class DaemonClient {
         try Task.checkCancellation()
         guard inboxes[pane] === inbox, welcome?.epoch == epoch else { throw RemoteSurface.Failure.disconnected }
         guard inbox.waiting == nil else { throw RemoteSurface.Failure.invalidStream }
-        if inbox.frames.isEmpty {
-            return try await withCheckedThrowingContinuation { inbox.waiting = $0 }
+        while !inbox.frames.isEmpty {
+            let frame = try dequeue(inbox)
+            if try !inbox.consume(frame) { return frame }
         }
+        return try await withCheckedThrowingContinuation { inbox.waiting = $0 }
+    }
+
+    private func dequeue(_ inbox: Inbox) throws -> PaneFrame {
         guard let frame = inbox.frames[inbox.head] else { throw RemoteSurface.Failure.invalidStream }
         inbox.frames[inbox.head] = nil
         inbox.head += 1
@@ -225,6 +255,7 @@ extension DaemonClient {
             let request: ClipboardRequest
             var sheet: NSWindow?
             var choice: Choice?
+            var prompted = false
         }
 
         private let attachment: UUID
@@ -232,6 +263,7 @@ extension DaemonClient {
         private var pending: [UUID: Pending] = [:]
         private var connected = true
         private let config: () -> MisttyConfig
+        private let ghosttyAccess: (GhosttyClipboard.AccessKey) -> String?
         private let visible: (PaneIdentity) -> Bool
         private let read: () -> String?
         private let write: (String) -> Void
@@ -239,6 +271,7 @@ extension DaemonClient {
         private let reply: (ClipboardReply) -> Void
 
         init(attachment: UUID, config: @escaping () -> MisttyConfig = { MisttyConfig.current },
+             ghosttyAccess: @escaping (GhosttyClipboard.AccessKey) -> String? = { _ in nil },
              visible: @escaping (PaneIdentity) -> Bool = { _ in true },
              read: @escaping () -> String? = { NSPasteboard.general.string(forType: .string) },
              write: @escaping (String) -> Void = {
@@ -248,6 +281,7 @@ extension DaemonClient {
              prompt: @escaping Prompt, reply: @escaping (ClipboardReply) -> Void) {
             self.attachment = attachment
             self.config = config
+            self.ghosttyAccess = ghosttyAccess
             self.visible = visible
             self.read = read
             self.write = write
@@ -257,10 +291,21 @@ extension DaemonClient {
 
         convenience init(attachment: UUID, window: @escaping (PaneIdentity) -> NSWindow?,
                          reply: @escaping (ClipboardReply) -> Void) {
-            self.init(attachment: attachment, visible: { window($0) != nil }, prompt: { request, complete in
+            self.init(attachment: attachment, ghosttyAccess: { GhosttyAppManager.shared.clipboardAccess($0) },
+                      visible: { window($0) != nil }, prompt: { request, complete in
                 guard let target = window(request.key.pane), target.attachedSheet == nil else {
                     complete(.denyOnce)
                     return nil
+                }
+                if case .write = request.operation {
+                    let alert = NSAlert()
+                    alert.messageText = "Allow “\(request.key.process.executable)” to replace your clipboard?"
+                    alert.addButton(withTitle: "Deny")
+                    alert.addButton(withTitle: "Allow Once")
+                    alert.beginSheetModal(for: target) { result in
+                        complete(result == .alertSecondButtonReturn ? .allowOnce : .denyOnce)
+                    }
+                    return alert.window
                 }
                 return ClipboardPermissionCoordinator.shared.presentPrompt(
                     executable: request.key.process.executable, on: target, completion: complete)
@@ -275,17 +320,14 @@ extension DaemonClient {
                 guard key.attachment == attachment, pending[key.id] == nil else { return }
                 guard visible(key.pane), pending.count < 32 else { reply(ClipboardReply(request, .deny)); return }
                 pending[key.id] = Pending(request: request)
-                if case .write(let bytes) = request.operation {
-                    answer(request, bytes.count <= ClipboardRequest.maxBytes ? .allowOnce : .denyOnce)
-                    return
-                }
-                switch policy(key) {
+                switch policy(request) {
                 case .allow: answer(request, .allowOnce)
                 case .deny: answer(request, .denyOnce)
                 case .prompt:
+                    pending[key.id]?.prompted = true
                     let sheet = prompt(request) { [weak self] choice in
                         guard let self else { return }
-                        self.answer(request, self.policy(key) == .deny ? .denyOnce : choice)
+                        self.answer(request, self.policy(request) == .deny ? .denyOnce : choice)
                     }
                     pending[key.id]?.sheet = sheet
                 }
@@ -300,8 +342,24 @@ extension DaemonClient {
             }
         }
 
-        private func policy(_ key: ClipboardRequest.Key) -> ClipboardReadMode {
-            coordinator.decision(forExecutable: key.process.executable, sessionID: key.session, config: config())
+        private func policy(_ request: ClipboardRequest) -> ClipboardReadMode {
+            let config = config()
+            func access(_ key: GhosttyClipboard.AccessKey) -> String? {
+                ghosttyAccess(key) ?? config.ghostty.entries.last(where: { $0.key == key.rawValue })?.value
+            }
+            switch request.operation {
+            case .write(let bytes):
+                guard bytes.count <= ClipboardRequest.maxBytes else { return .deny }
+                switch access(.write) {
+                case "deny": return .deny
+                case "ask": return .prompt
+                default: return .allow
+                }
+            case .read:
+                guard access(.read) != "deny" else { return .deny }
+                return coordinator.decision(forExecutable: request.key.process.executable,
+                                            sessionID: request.key.session, config: config)
+            }
         }
 
         private func answer(_ request: ClipboardRequest, _ choice: Choice) {
@@ -338,11 +396,14 @@ extension DaemonClient {
             guard pending[key.id]?.request.key == key, let item = pending.removeValue(forKey: key.id) else { return }
             if let sheet = item.sheet { sheet.sheetParent?.endSheet(sheet) }
             guard accepted, visible(key.pane), let choice = item.choice else { return }
+            if case .write(let bytes) = item.request.operation {
+                let current = policy(item.request)
+                guard case .allowOnce = choice, current == .allow || (current == .prompt && item.prompted) else { return }
+                write(String(decoding: bytes, as: UTF8.self))
+                return
+            }
             let result = coordinator.applyChoice(choice, executable: key.process.executable, sessionID: key.session)
             if let rule = result.persist { coordinator.persist(rule) }
-            if case .write(let bytes) = item.request.operation, result.allowed {
-                write(String(decoding: bytes, as: UTF8.self))
-            }
         }
 
         func hide(_ pane: PaneIdentity) {

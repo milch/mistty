@@ -14,7 +14,7 @@ package struct WorkspaceSessionTransport: Sendable {
         let copy = fcntl(fd, F_DUPFD_CLOEXEC, 0)
         guard copy >= 0 else { return }
         let handle = FileHandle(fileDescriptor: copy, closeOnDealloc: true)
-        guard let channel = try? AttachmentChannel<DaemonControl, GUIControl>(socket: handle) else { return }
+        guard let channel = try? AttachmentChannel<DaemonControl, GUIControl>(socket: handle, compact: welcome.compactFrames == true) else { return }
         let panes = PaneMultiplexer(attachment: attachment, channel: channel, clipboard: workspace.clipboard)
         Self(channel: channel, attachment: attachment, workspace: workspace, panes: panes).run()
     }
@@ -40,11 +40,9 @@ package struct WorkspaceSessionTransport: Sendable {
             case .control(.viewport(let id, let cursor, let text)):
                 panes.resolve(id, cursor: cursor, text: text)
                 continue
-            case .control(.subscribe(let pane, let generation)):
-                guard panes.register(pane, generation: generation) else { return }
-                cost = 4096
+            case .control(.subscribe): cost = 4096
             case .control(.unsubscribe(let pane, let generation)):
-                guard panes.remove(pane, generation: generation) else { continue }
+                panes.hide(pane, generation: generation)
                 cost = 4096
             case .control(.focus): cost = 4096
             case .control: cost = GUIControl.maxSize
@@ -59,8 +57,12 @@ package struct WorkspaceSessionTransport: Sendable {
             workspace.clipboard.cancel(attachment: attachment)
             channel.disconnect()
         }
+        var reloadFailed = false
+        do { try await workspace.reloadConfig(attachment: attachment, onAttach: true) }
+        catch { reloadFailed = true }
         guard var changes = await subscribe() else { return }
         defer { changes.cancel() }
+        if reloadFailed, !channel.enqueue(.control(.reloadFailed)) { return }
         await workspace.install(panes)
         workspace.clipboard.attach(attachment) { [channel, panes] event in
             if case .request(let request) = event, panes.subscription(request.key.pane)?.readyCursor == nil { return false }
@@ -73,8 +75,10 @@ package struct WorkspaceSessionTransport: Sendable {
             case .pane(let pane):
                 panes.receive(pane)
             case .control(.subscribe(let pane, let generation)):
+                guard panes.register(pane, generation: generation) else { return }
                 panes.start(pane, generation: generation, worker: await workspace.worker(pane), epoch: workspace.epoch)
-            case .control(.unsubscribe(let pane, _)):
+            case .control(.unsubscribe(let pane, let generation)):
+                guard panes.remove(pane, generation: generation) else { continue }
                 await workspace.hidden(pane, attachment: attachment)
             case .control(.reload):
                 do { try await workspace.reloadConfig(attachment: attachment) }

@@ -1,6 +1,14 @@
 import XCTest
 
 final class VTProbeTests: XCTestCase {
+    func testTerminalReportsSizeAndSchemeBeforeAndAfterSnapshot() throws {
+        let query = Data("\u{1b}[18t\u{1b}[14t\u{1b}[16t\u{1b}[?996n".utf8)
+        let result = try DaemonFixture.probe([query, query])
+        XCTAssertEqual(result.replies.joined(),
+            "\u{1b}[8;24;80t\u{1b}[4;480;800t\u{1b}[6;20;10t\u{1b}[?997;1n" +
+            "\u{1b}[8;30;90t\u{1b}[4;600;900t\u{1b}[6;20;10t\u{1b}[?997;1n")
+    }
+
     func testContinuationAndReply() throws {
         let character = Data("界".utf8)
         let restored = try DaemonFixture.probe([

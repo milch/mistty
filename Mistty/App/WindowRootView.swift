@@ -61,9 +61,7 @@ struct WindowRootView: View {
     .onReceive(NotificationCenter.default.publisher(for: .misttyToggleSidebar)) { _ in
       guard let state else { return }
       guard windowsStore.isActiveTerminalWindow(state: state) else { return }
-      withAnimation(.easeInOut(duration: 0.18)) {
-        state.sidebarVisible.toggle()
-      }
+      state.sidebarVisible.toggle()
     }
   }
 

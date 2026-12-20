@@ -105,9 +105,16 @@ final class PaneRegistryTests: XCTestCase {
         }
     }
 
+    func testAppearanceChangeUpdatesDetachedTerminalQueries() throws {
+        let checks = try DaemonFixture.run(Data(#"{"chunks":[],"appearance":true}"#.utf8), as: [String: Bool].self)
+        XCTAssertEqual(checks["day"], true)
+        XCTAssertEqual(checks["night"], true)
+    }
+
     func testWorkspaceJobs() throws {
         let checks = try DaemonFixture.workspaceProbe()
-        for check in ["epoch", "failure", "detached", "hidden", "closed", "reopened", "rollback",
+        for check in ["noExec", "noRestore", "heldInput", "once", "nonblockingClose", "parallelHangup", "epoch", "failure",
+                      "detached", "hidden", "closed", "reopened", "rollback",
                       "released", "reopenedShell", "command", "shellWrap", "wait", "waitResize", "dismiss", "ssh", "normalExit"] {
             XCTAssertEqual(checks[check], true, check)
         }

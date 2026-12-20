@@ -3,11 +3,14 @@ import Foundation
 import os
 
 package enum Startup: String, Error, LocalizedError {
+    case savedStopUnavailable
     case ready, requestImport, racing, recovery, refused, unavailable, timedOut, invalid, direct, wrongVariant
 
     package var errorDescription: String? {
         switch self {
-        case .recovery: "Daemon jobs were lost. Use daemon start --restore or --fresh."
+        case .savedStopUnavailable:
+            "This daemon cannot save the workspace on stop. Use Cmd+Q to keep jobs running, or daemon stop --yes --discard to end them and discard the workspace."
+        case .recovery: "A saved workspace is available. Use daemon start --restore or --fresh."
         case .refused: "Cannot safely read the daemon checkpoint. Check its format and permissions."
         case .direct:
             "Another listener may own \(DaemonPaths.server.cli). Quit any older app and check daemon status. " +
@@ -83,8 +86,12 @@ package struct DaemonLauncher: Sendable {
         return status
     }
 
-    package func stop(_ status: DaemonStatus) throws {
+    package func stop(_ status: DaemonStatus, preservingWorkspace: Bool = false) throws {
         var hello = Hello(role: .probe)
+        if preservingWorkspace && status.windows > 0 {
+            guard status.supportsSavedStop == true else { throw Startup.savedStopUnavailable }
+            hello.preserveWorkspace = true
+        }
         hello.stop = status
         guard try negotiate(hello)?.status == status else { throw Startup.invalid }
     }

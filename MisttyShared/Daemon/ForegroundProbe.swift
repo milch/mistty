@@ -41,11 +41,11 @@ package enum ForegroundProcessResolver {
   /// at the instant the read fires* — before the async main-actor hop, by which
   /// time shell integrations (atuin et al.) have run their post-command hooks
   /// and polluted the foreground pgroup, mis-attributing the read.
-  package nonisolated static func current(foregroundPgid: pid_t) -> ForegroundProcess? {
+  package nonisolated static func current(foregroundPgid: pid_t, followForks: Bool = true) -> ForegroundProcess? {
     let probe = ForegroundProcessProbe(
       foregroundPgid: { foregroundPgid },
       pidsInPgroup: Self.pidsInPgroup(_:),
-      childrenOf: Self.childrenOf(_:),
+      childrenOf: { followForks ? Self.childrenOf($0) : [] },
       describe: Self.describe(pid:)
     )
     return current(via: probe)

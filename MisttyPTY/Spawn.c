@@ -2,6 +2,7 @@
 #include <errno.h>
 #include <fcntl.h>
 #include <signal.h>
+#include <spawn.h>
 #include <sys/wait.h>
 #include <unistd.h>
 #include <util.h>
@@ -27,7 +28,8 @@ static void child_error(int fd) {
 }
 
 static int launch(int *master, char *const argv[], const char *cwd,
-                  char *const env[], struct winsize size, int channel[2]) {
+                  char *const env[], struct winsize size, int channel[2],
+                  const posix_spawnattr_t *attributes) {
     for (int i = 0; i < 2; i++) {
         if (channel[i] < 3) {
             int copy = fcntl(channel[i], F_DUPFD, 3);
@@ -49,7 +51,10 @@ static int launch(int *master, char *const argv[], const char *cwd,
             if (i != SIGKILL && i != SIGSTOP) signal(i, SIG_DFL);
         if (sigprocmask(SIG_SETMASK, &empty, NULL) || chdir(cwd))
             child_error(channel[1]);
-        execve(argv[0], argv, env);
+        if (attributes)
+            errno = posix_spawn(NULL, argv[0], NULL, attributes, argv, env);
+        else
+            execve(argv[0], argv, env);
         child_error(channel[1]);
     }
     if (pid < 0) return -1;
@@ -76,14 +81,30 @@ static int launch(int *master, char *const argv[], const char *cwd,
 }
 
 pid_t mistty_spawn(int *master, char *const argv[], const char *cwd,
-                   char *const env[], struct winsize size) {
+                   char *const env[], struct winsize size, int suspended) {
     int channel[2];
     pid_t pid = -1;
+    posix_spawnattr_t attributes;
+    if (suspended) {
+        int error = posix_spawnattr_init(&attributes);
+        if (error) { errno = error; return -1; }
+        error = posix_spawnattr_setflags(&attributes, POSIX_SPAWN_SETEXEC | POSIX_SPAWN_START_SUSPENDED);
+        if (error) {
+            posix_spawnattr_destroy(&attributes);
+            errno = error;
+            return -1;
+        }
+    }
     if (pipe(channel) == 0) {
-        pid = launch(master, argv, cwd, env, size, channel);
+        pid = launch(master, argv, cwd, env, size, channel, suspended ? &attributes : NULL);
         int error = errno;
         close(channel[0]);
         if (channel[1] >= 0) close(channel[1]);
+        errno = error;
+    }
+    if (suspended) {
+        int error = errno;
+        posix_spawnattr_destroy(&attributes);
         errno = error;
     }
     return pid;

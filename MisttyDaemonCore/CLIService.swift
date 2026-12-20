@@ -73,7 +73,7 @@ private extension WorkspaceService {
             _ = try generated(.createWindow())
             return try windowResponse(state.activeWindowID)
         case "listWindows":
-            return state.windows.map { WindowResponse(id: $0.id, sessionCount: $0.sessions.count) }
+            return state.windows.map { $0.response }
         case "getWindow":
             return try windowResponse(request.id())
         case "closeWindow":
@@ -218,13 +218,14 @@ private extension WorkspaceService {
 
     func windowResponse(_ id: Int?) throws -> WindowResponse {
         guard let window = state.windows.first(where: { $0.id == id }) else { throw WorkspaceError.notFound }
-        return WindowResponse(id: window.id, sessionCount: window.sessions.count)
+        return window.response
     }
 
     func sessionResponse(_ session: WorkspaceSession, _ window: Int) -> SessionResponse {
         SessionResponse(id: session.id, window: window, name: session.name, directory: session.directory.path,
                         tabCount: session.tabs.count, tabIds: session.tabs.map(\.id),
-                        isActive: state.activeSession?.id == session.id)
+                        isActive: state.activeSession?.id == session.id,
+                        attentionCount: session.attentionCount)
     }
 
     func paneResponse(_ pane: WorkspacePane, _ window: Int) -> PaneResponse {
@@ -271,9 +272,23 @@ private extension WorkspaceState {
     }
 }
 
+private extension WorkspaceWindow {
+    var response: WindowResponse {
+        WindowResponse(id: id, sessionCount: sessions.count,
+                       attentionCount: sessions.reduce(0) { $0 + $1.attentionCount })
+    }
+}
+
+private extension WorkspaceSession {
+    var attentionCount: Int { tabs.reduce(0) { $0 + $1.attentionCount } }
+}
+
 private extension WorkspaceTab {
+    var attentionCount: Int { panes.count { $0.attention.needsAttention } }
+
     func response(_ window: Int) -> TabResponse {
-        TabResponse(id: id, window: window, title: displayTitle, paneCount: panes.count, paneIds: panes.map(\.id))
+        TabResponse(id: id, window: window, title: displayTitle, paneCount: panes.count,
+                    paneIds: panes.map(\.id), attentionCount: attentionCount)
     }
 }
 

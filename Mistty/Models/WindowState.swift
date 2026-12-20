@@ -20,6 +20,9 @@ final class WindowState {
   /// `WindowState` is what makes multiple windows show/hide their sidebars
   /// independently.
   var sidebarVisible: Bool
+  #if DEBUG
+    var fixtureInset: CGFloat = 0
+  #endif
 
   init(id: Int, store: WindowsStore, sidebarVisible: Bool? = nil) {
     self.id = id

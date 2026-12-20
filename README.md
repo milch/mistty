@@ -14,7 +14,7 @@ The same, GPU-accelerated rendering engine you are used to from Ghostty. Mistty 
 - **Popups** — launch TUIs like `lazygit` or quick commands you run all the time by binding them to a keyboard shortcut.
 - **Window mode** (`Cmd+X`) — a modal layer for moving, resizing, zooming, and rearranging panes with single keystrokes, plus one-key standard layouts.
 - **Copy mode** (`Cmd+Shift+C`) — vim-style keyboard navigation, selection, search, and link/path hints for yanking or opening without the mouse. Also try **yank mode** (`Cmd+Shift+V`) or **copy mode** (`Cmd+Shift+O`) to copy or open text shaped like numbers, URLs, paths, and more, with a few keystrokes.
-- **State restoration** — relaunch and your sessions, tabs, panes, and working directories come back; allow-listed programs (nvim, ssh, …) relaunch too. Configure restoration strategies like passing environment variables, or repeating the previous arguments.
+- **Persistent sessions** — quit and reopen Mistty to reconnect to the same jobs. After daemon loss, restore rules can relaunch selected programs with their previous arguments or environment overrides.
 - **CLI control** (`mistty-cli`) — script sessions, tabs, and panes; send keys, run commands, and read pane text over a local socket.
 - **Configurable** — a single TOML file at `~/.config/mistty/config.toml`, plus full passthrough to any [Ghostty option](https://ghostty.org/docs/config/reference).
 - **Attention** — jump to panes across windows when an agent needs input or finishes a turn, or when a program sends an OSC 9 or 777 notification.
@@ -41,7 +41,7 @@ See [Building from source](docs/user-guide/installation.md#building-from-source)
 
 ## Quick start
 
-Launch Mistty and you get one window with a single session, tab, and pane. From there:
+Launch Mistty to reconnect to your workspace. On first launch, use `Cmd+J` to open a session.
 
 | Shortcut                | Action                                                             |
 | ----------------------- | ------------------------------------------------------------------ |
@@ -56,16 +56,11 @@ Launch Mistty and you get one window with a single session, tab, and pane. From 
 
 Every shortcut is rebindable. The [keyboard shortcuts reference](docs/user-guide/keyboard-shortcuts.md) lists them all.
 
-## Keep sessions running after quit (experimental)
+## Keep sessions running after quit
 
-Daemon mode is off by default. It lets you quit the GUI, inspect jobs from the CLI and reopen the same live terminals during one macOS login. Save work before changing modes. Existing direct-mode processes cannot move into the daemon.
+Daemon mode is enabled by default. Quit with `Cmd+Q` and reopen Mistty to reconnect to the same live terminals during one macOS login. Closing a pane, tab, session or window ends the affected shells and foreground jobs. Background jobs in separate process groups that ignore hangup (for example, jobs started with `nohup` in an interactive shell) can survive a close or daemon stop. Save your work before switching from direct mode because existing processes cannot move into the daemon.
 
-From an isolated worktree of this branch, run `just setup-worktree` and `just bundle` in the Nix development shell. This builds the patched Ghostty libraries and packages `build/Mistty-dev.app` without installing it. Quit the direct-mode app for that variant, then add this section to `~/.config/mistty/config.toml` and relaunch. Development and release share the setting but have separate sockets, checkpoints and helpers.
-
-```toml
-[daemon]
-enabled = true
-```
+From an isolated worktree, run `just setup-worktree` and `just bundle` in the Nix development shell. This packages `build/Mistty-dev.app` without installing it. Development and release share the setting but have separate sockets, checkpoints and helpers.
 
 ```sh
 open build/Mistty-dev.app
@@ -81,13 +76,14 @@ Use the CLI inside the matching bundle. For a release install, set `cli=/Applica
 - **Start headlessly** with `"$cli" daemon start`. A first CLI start creates an empty workspace and takes precedence over AppKit restoration. Use `"$cli" window create` then `"$cli" session create`. Launch the GUI first if you want to import saved windows on first enable. An existing owner always wins, even when empty. Queries and hooks in daemon mode never start a missing workspace.
 - **Inspect** with `"$cli" pane get 1` or `"$cli" pane get-text --pane 1`. Detached inspection leaves Attention unread. Only viewing the pane acknowledges a completion. For scripted writes, pass both `--epoch` and `--instance` from the pane response along with `--pane` to `send-keys` or `run-command`. Numeric IDs alone can be reused.
 - **Recover after loss** by relaunching and choosing **Restore Workspace** or **Start Fresh**. A lost daemon, logout or reboot can end jobs. A dropped SSH connection can end remote work. The checkpoint stores layout and restoration metadata. Restore starts new jobs using [restore rules](docs/user-guide/configuration.md#restorecommand--state-restoration) and cannot recover terminal history or unsaved edits. A populated checkpoint requires `"$cli" daemon start --restore` or explicit discard with `"$cli" daemon start --fresh` from the CLI. Neither flag replaces a running owner.
-- **Stop and roll back** with **Mistty → Quit and End All Sessions…**, or quit the GUI and run `"$cli" daemon stop`. Review the affected count before confirming with `"$cli" daemon stop --yes`. This ends jobs and clears automatic daemon restoration. Set `enabled = false` and relaunch to use direct mode with its own AppKit restoration. Disabling the option alone keeps attaching to a live daemon. After a crash, a disabled GUI can reclaim verified stale endpoints without erasing a recovery checkpoint. To recover it, quit direct mode and re-enable the daemon. Leave the socket and lock files in place.
+- **Restart with recovery** using `"$cli" daemon stop` from Terminal.app. Review the affected counts before confirming with `"$cli" daemon stop --yes`. Mistty saves the workspace, closes all panes and quits the attached GUI. Relaunch and choose **Restore Workspace** for new jobs or **Start Fresh** to discard the saved layout. Use `"$cli" config reload` to apply supported changes while keeping jobs alive.
+- **Discard and roll back** with **Mistty → Quit and End All Sessions…** or `"$cli" daemon stop --yes --discard`. Both clear workspace recovery and close all panes. Set `enabled = false` under `[daemon]` in [config.toml](docs/user-guide/configuration.md#daemon) and relaunch to use direct mode with its own AppKit restoration. Disabling the option alone keeps attaching to a live daemon. After a crash, a disabled GUI can reclaim verified stale endpoints without erasing a recovery checkpoint. To recover it, quit direct mode and re-enable the daemon. Leave the socket and lock files in place.
 
 A compatible update attaches to the old daemon. Keep its bundle path available for new panes. The old helper can retire once sessions and clients have drained. An incompatible build refuses to attach. Reopen the compatible build to finish work or explicitly end all sessions. The first release requires matching protocol and Ghostty snapshot codec support. Full history is decoded before display because incremental restoration can diverge after erasing history.
 
 Daemon jobs use a clean login environment. Configure shell startup and overrides explicitly. The daemon reads launch and terminal settings from `ghostty.conf` and `config.toml` and does not expand recursive Ghostty config includes or conditional flags. Remote daemons are unsupported.
 
-For development, `just daemon-proof` checks bundled terminal continuity with Neovim. `just daemon-acceptance` builds and checks both signatures, runs headless tests and exercises private signed debug copies in a local macOS GUI session. It requires Python 3 and Neovim. CI runs the headless portion. Physical input, clipboard prompts, notifications and SSH still need manual verification before default enablement.
+Follow the [manual daemon test plan](Tests/Daemon/manual.md) for physical input, clipboard permissions, restart and recovery checks. For development, `just daemon-proof` checks bundled terminal continuity with Neovim. `just daemon-acceptance` builds and checks both signatures, runs headless tests and exercises private signed debug copies in a local macOS GUI session. It requires Python 3 and Neovim. CI runs the headless portion. Physical input, clipboard prompts, notifications and SSH still need manual verification.
 
 ## Agent status and attention
 

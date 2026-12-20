@@ -96,17 +96,31 @@ package struct DaemonConfig: Sendable {
   package var popups: [PopupDefinition] = []
   package var notifications = true
   package var terminal = TerminalPolicy()
+  private var appearanceColors: (light: TerminalColors, dark: TerminalColors)?
 
   package init() {}
 
-  package init(home: URL) throws {
+  @discardableResult
+  package mutating func refreshAppearance() -> Bool {
+    guard let appearanceColors else { return false }
+    let dark = UserDefaults.standard.string(forKey: "AppleInterfaceStyle") == "Dark"
+    let colors = dark ? appearanceColors.dark : appearanceColors.light
+    guard terminal.colors != colors else { return false }
+    terminal.colors = colors
+    return true
+  }
+
+  package init(home: URL, bundleURL: URL? = nil) throws {
     let directory = home.appendingPathComponent(".config/mistty")
     func read(_ name: String) throws -> String? {
       do { return try String(contentsOf: directory.appendingPathComponent(name), encoding: .utf8) }
       catch CocoaError.fileReadNoSuchFile { return nil }
     }
     let table = try read("config.toml").map { try TOMLTable(string: $0) }
-    terminal = try LaunchConfig(ghostty: read("ghostty.conf"), table: table).terminal
+    let launch = try LaunchConfig(ghostty: read("ghostty.conf"), table: table, home: home, bundleURL: bundleURL)
+    terminal = launch.terminal
+    appearanceColors = launch.appearanceColors
+    refreshAppearance()
     if let table {
       popups = PopupDefinition.parse(table)
       notifications = table["notifications"]?.table?["enabled"]?.bool ?? true

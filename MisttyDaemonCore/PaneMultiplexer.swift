@@ -41,7 +41,7 @@ final class PaneMultiplexer: Sendable {
     func register(_ pane: PaneIdentity, generation: UUID) -> Bool {
         state.withLock {
             guard !$0.closed, $0.routes.count < 256, $0.routes[pane] == nil else { return false }
-            $0.routes[pane] = Route(generation: generation, stream: PaneSubscription(budget: outgoing))
+            $0.routes[pane] = Route(generation: generation, stream: PaneSubscription(budget: outgoing, compact: channel.compact))
             return true
         }
     }
@@ -115,8 +115,8 @@ final class PaneMultiplexer: Sendable {
     private func pump(_ stream: PaneSubscription, cut: PaneCursor) async {
         guard await write(PaneFrame(cursor: cut, kind: .published)) else { return }
         for await _ in stream.activity.stream {
-            while let payload = stream.nextFrame(blocking: false) {
-                guard let frame = try? PaneFrame(payload: payload), await write(frame) else { return }
+            while let frame = stream.next(blocking: false) {
+                guard await write(frame) else { return }
                 if case .snapshotEnd = frame.kind { release(stream) }
             }
         }
@@ -143,6 +143,12 @@ final class PaneMultiplexer: Sendable {
         state.withLock { $0.routes[pane]?.stream }
     }
 
+    func hide(_ pane: PaneIdentity, generation: UUID) {
+        guard let route = state.withLock({ $0.routes[pane] }), route.generation == generation else { return }
+        route.stream.hide()
+        clipboard.hide(pane, attachment: attachment)
+    }
+
     func remove(_ pane: PaneIdentity, generation: UUID) -> Bool {
         guard let route = state.withLock({ state -> Route? in
             guard state.routes[pane]?.generation == generation else { return nil }
@@ -152,7 +158,7 @@ final class PaneMultiplexer: Sendable {
             state.waiting.removeValue(forKey: pane)?.resume()
             return state.routes.removeValue(forKey: pane)
         }) else { return false }
-        if let worker = route.worker { worker.unsubscribe(route.stream) }
+        if let worker = route.worker { worker.unsubscribe(route.stream, drainInput: true) }
         else { route.stream.stop() }
         clipboard.hide(pane, attachment: attachment)
         return true
@@ -163,7 +169,10 @@ final class PaneMultiplexer: Sendable {
             $0.closed = true
             return $0.routes
         }
-        for (pane, route) in routes { _ = remove(pane, generation: route.generation) }
+        for (pane, route) in routes {
+            route.stream.stop()
+            _ = remove(pane, generation: route.generation)
+        }
     }
 
     func viewport(_ pane: PaneIdentity) async -> String? {
@@ -192,6 +201,14 @@ final class PaneMultiplexer: Sendable {
             let current = $0.routes[cursor.pane]?.stream.readyCursor == cursor
             request.reply.resume(returning: current && (text?.utf8.count ?? 0) <= PaneFrame.maxChunk ? text : nil)
         }
+    }
+
+    func notifyStopped() async {
+        guard channel.enqueue(.control(.stopped)) else { return }
+        DispatchQueue.global().asyncAfter(deadline: .now() + .milliseconds(500)) { [channel] in
+            channel.disconnect()
+        }
+        _ = await channel.flush()
     }
 
     func didReload(_ revision: UInt64) {

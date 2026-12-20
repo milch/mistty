@@ -14,7 +14,16 @@ final class PaneStreamTests: HeadlessCLIFixture {
         let slow: Subscriber
         let otherPane: Other
         let corruptRejected, truncatedRejected, oversizedRejected, connectionOverflow: Bool
+        let immediate, paced, ordered, threshold: Bool
         let policyRevision: UInt64
+    }
+
+    func testCompactStreamPacesBulkOutputAndFlushesBeforeResize() throws {
+        let report = try DaemonFixture.streamProbe()
+        XCTAssertTrue(report.immediate)
+        XCTAssertTrue(report.paced)
+        XCTAssertTrue(report.ordered)
+        XCTAssertTrue(report.threshold)
     }
 
     func testCutDuringResizeAndOverflow() throws {
@@ -94,8 +103,28 @@ extension PaneStreamTests {
         return Client(channel: channel, attachment: try XCTUnwrap(welcome.attachment), cursor: frame.cursor)
     }
 
+    func testSustainedOutputDeliversFinalPartialFrameWithoutMoreEvents() throws {
+        let paths = try startPane("sh -c 'read line; dd if=/dev/zero bs=1024 count=131 2>/dev/null; exec /bin/cat'")
+        let client = try connect(paths)
+        defer { client.channel.disconnect() }
+        try client.acknowledge()
+        try client.send(.input(attachment: client.attachment), bytes: "start\n")
+        var sequence = client.cursor.sequence
+        var bytes = Data()
+        while bytes.count < 131 * 1024 {
+            let frame = try client.next()
+            XCTAssertEqual(frame.kind, .output)
+            XCTAssertEqual(frame.cursor, client.cursor.at(sequence + 1))
+            sequence = frame.lastSequence
+            if let first = frame.bytes.firstIndex(of: 0) {
+                bytes.append(frame.bytes[first...])
+            }
+        }
+        XCTAssertEqual(bytes, Data(repeating: 0, count: 131 * 1024))
+    }
+
     func testStoppedReaderDoesNotBlockPTY() throws {
-        let paths = try startPane("sh -c 'read line; dd if=/dev/zero bs=65536 count=128 2>/dev/null && touch done; exec /bin/cat'")
+        let paths = try startPane("sh -c 'read line; dd if=/dev/zero bs=65536 count=256 2>/dev/null && touch done; exec /bin/cat'")
         let client = try connect(paths)
         try client.acknowledge()
         try client.send(.input(attachment: client.attachment), bytes: "start\n")
@@ -148,6 +177,25 @@ extension PaneStreamTests {
             output.append(next.bytes)
         }
         XCTAssertTrue(output.starts(with: "fresh".utf8))
+    }
+
+    func testCompactDataFramesPreserveBinaryBytesAndRejectMalformedLengths() throws {
+        let cursor = PaneCursor(epoch: UUID(), pane: PaneIdentity(id: 19), generation: UUID(), sequence: .max)
+        let kinds: [PaneFrame.Kind] = [.output, .input(attachment: UUID()), .paste(attachment: UUID()),
+                                       .snapshotChunk(offset: 900)]
+        for kind in kinds {
+            let frame = PaneFrame(cursor: cursor, kind: kind, bytes: Data([0, 0xff, 0xc3, 0]))
+            let encoded = try frame.payload()
+            let legacy = try frame.payload(compact: false)
+            XCTAssertEqual(legacy.first, 0)
+            XCTAssertEqual(try PaneFrame(payload: legacy), frame)
+            XCTAssertLessThanOrEqual(encoded.count - frame.bytes.count, 88)
+            XCTAssertEqual(try PaneFrame(payload: encoded), frame)
+            XCTAssertThrowsError(try PaneFrame(payload: encoded + [0]))
+            for size in 0..<encoded.count {
+                XCTAssertThrowsError(try PaneFrame(payload: encoded.prefix(size)))
+            }
+        }
     }
 
     func testEnvelopeBounds() throws {

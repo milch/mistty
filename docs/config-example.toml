@@ -358,8 +358,8 @@ match = "htop"                 # bare-named utilities with no args
 # focus_tab_modifier     = "cmd"
 # focus_session_modifier = "ctrl"
 
-# Keep sessions running when the GUI quits. Read at startup.
+# Keep sessions running when the GUI quits (default). Set false for direct mode at startup.
 # Start headlessly with mistty-cli daemon start. Check the pane count with
 # mistty-cli daemon status before ending jobs with mistty-cli daemon stop --yes.
 [daemon]
-enabled = false
+enabled = true

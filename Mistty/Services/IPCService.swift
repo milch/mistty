@@ -14,6 +14,14 @@ private struct Reply: @unchecked Sendable {
   }
 }
 
+private extension MisttyTab {
+  var attentionCount: Int { panes.count { $0.attention.needsAttention } }
+}
+
+private extension MisttySession {
+  var attentionCount: Int { tabs.reduce(0) { $0 + $1.attentionCount } }
+}
+
 final class MisttyIPCService: Sendable {
   private let windowsStore: WindowsStore
 
@@ -70,7 +78,8 @@ final class MisttyIPCService: Sendable {
       directory: session.directory.path,
       tabCount: session.tabs.count,
       tabIds: session.tabs.map(\.id),
-      isActive: windowsStore.activeWindow?.activeSession?.id == session.id
+      isActive: windowsStore.activeWindow?.activeSession?.id == session.id,
+      attentionCount: session.attentionCount
     )
   }
 
@@ -80,7 +89,8 @@ final class MisttyIPCService: Sendable {
       window: windowID,
       title: tab.displayTitle,
       paneCount: tab.panes.count,
-      paneIds: tab.panes.map(\.id)
+      paneIds: tab.panes.map(\.id),
+      attentionCount: tab.attentionCount
     )
   }
 
@@ -546,6 +556,12 @@ final class MisttyIPCService: Sendable {
 
   // MARK: - Windows
 
+  @MainActor private func windowResponse(id: Int) -> WindowResponse {
+    let sessions = windowsStore.window(byId: id)?.sessions ?? []
+    return WindowResponse(id: id, sessionCount: sessions.count,
+                          attentionCount: sessions.reduce(0) { $0 + $1.attentionCount })
+  }
+
   func createWindow(reply: @escaping (Data?, Error?) -> Void) {
     onMain(reply) {
       let action = try self.require(
@@ -553,17 +569,13 @@ final class MisttyIPCService: Sendable {
         "IPC not yet ready; first window must mount before createWindow can spawn additional windows")
       let id = self.windowsStore.prepareWindowForIPCCreate()
       action(id: "terminal")
-      return WindowResponse(id: id, sessionCount: 0)
+      return self.windowResponse(id: id)
     }
   }
 
   func listWindows(reply: @escaping (Data?, Error?) -> Void) {
     onMain(reply) {
-      self.windowsStore.trackedNSWindows.map { tracked in
-        let windowState = self.windowsStore.window(byId: tracked.id)
-        let sessionCount = windowState?.sessions.count ?? 0
-        return WindowResponse(id: tracked.id, sessionCount: sessionCount)
-      }
+      self.windowsStore.trackedNSWindows.map { self.windowResponse(id: $0.id) }
     }
   }
 
@@ -571,9 +583,7 @@ final class MisttyIPCService: Sendable {
     onMain(reply) {
       let tracked = try self.require(
         self.windowsStore.trackedNSWindow(byId: id), .entityNotFound, "Window \(id) not found")
-      let windowState = self.windowsStore.window(byId: tracked.id)
-      let sessionCount = windowState?.sessions.count ?? 0
-      return WindowResponse(id: tracked.id, sessionCount: sessionCount)
+      return self.windowResponse(id: tracked.id)
     }
   }
 

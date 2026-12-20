@@ -43,7 +43,8 @@ extension RegistryProbe {
             return try PaneWorker(argv: ["/usr/bin/perl", "-e", preamble + "\n" + script],
                                   cwd: root, env: ["HOME": root.path, "PATH": "/usr/bin:/bin"],
                                   size: GridSize(columns: 80, rows: 24, pixelWidth: 800, pixelHeight: 480),
-                                  epoch: handshake.epoch, identity: id, handshake: handshake, clipboard: broker) { _ in }
+                                  epoch: handshake.epoch, identity: id, handshake: handshake, clipboard: broker,
+                                  policy: try DaemonConfig(home: root).terminal) { _ in }
         }
         func wait(_ worker: PaneWorker, _ text: String) throws {
             let until = ContinuousClock.now + .seconds(1)
@@ -193,6 +194,47 @@ extension RegistryProbe {
         broker.attach(third) { _ in clock.withLock { $0 += .seconds(10) }; return true }
         let timedOut = broker.resolve(timeout, deadline: clock.withLock { $0 } + .seconds(1)) == .deny
             && !broker.reply(ClipboardReply(timeout, .deny))
+
+        let guarded = PaneIdentity(id: 3)
+        broker.bind(guarded, session: 1)
+        let directory = root.appendingPathComponent(".config/mistty")
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        try Data("clipboard-read = deny\n".utf8).write(to: directory.appendingPathComponent("ghostty.conf"))
+        try Data("[ghostty]\nclipboard-write = \"deny\"\n".utf8).write(to: directory.appendingPathComponent("config.toml"))
+        let forwarded = OSAllocatedUnfairLock(initialState: 0)
+        broker.attach(third) { [weak broker] event in
+            if case .request(let request) = event {
+                forwarded.withLock { $0 += 1 }
+                return broker?.reply(ClipboardReply(request, .deny)) == true
+            }
+            return true
+        }
+        let restricted = try start(guarded, script: #"""
+        print "\e]52;c;YQ==\a\e]52;c;?\a";
+        expect("\e]52;c;\a");
+        print "\e]5522;type=write:id=w\e\\\e]5522;type=wdata:mime=dGV4dC9wbGFpbg==;YQ==\e\\\e]5522;type=wdata\e\\";
+        die unless osc() =~ /status=EPERM/;
+        print "\e]5522;type=read:id=r;dGV4dC9wbGFpbg==\e\\";
+        die unless osc() =~ /status=EPERM/;
+        my $pid = fork();
+        die unless defined $pid;
+        if (!$pid) {
+            setpgrp(0, 0) or die;
+            print "split-groups";
+            sleep 3;
+            exit;
+        }
+        expect("X");
+        kill "TERM", $pid;
+        waitpid($pid, 0);
+        print "done";
+        sleep 10;
+        """#)
+        defer { restricted.close() }
+        try wait(restricted, "split-groups")
+        let foreground = ClipboardProcess(group: restricted.foregroundGroup())?.pid == restricted.pid
+        try restricted.write(Data("X".utf8))
+        try wait(restricted, "done")
         let text = try worker.text()
         return try JSONSerialization.data(withJSONObject: [
             "decisions": Array(repeating: "deny", count: denied),
@@ -200,6 +242,7 @@ extension RegistryProbe {
             "lateReplyAccepted": late, "temporaryGrantSurvived": !text.contains("revoked"),
             "queuedInput": text.contains("queued"), "full": full, "timedOut": timedOut, "detached": text.contains("detached"),
             "changedJob": changed, "osc52": text.contains("osc52"), "kitty": text.contains("kitty") && writes.withLock { $0 == 2 },
+            "blocked": forwarded.withLock { $0 == 0 }, "foreground": foreground,
             "rechecked": text.contains("rechecked"),
             "paste": text.contains("paste"), "focus": text.contains("focus"),
         ] as [String: Any])

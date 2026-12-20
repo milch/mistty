@@ -7,6 +7,8 @@ final class RemoteSurfaceTests: HeadlessCLIFixture {
     private final class View: RemoteSurfaceSink {
         var expected: Data? = Data([1, 2])
         var mounted = false
+        var rejectedPasteLimit: Int?
+        func pasteTooLarge(limit: Int) { rejectedPasteLimit = limit }
         var inputEnabledWhileRestoring = false
         var appliedSequences = [UInt64]()
         var sizes = [GridSize]()
@@ -65,6 +67,40 @@ final class RemoteSurfaceTests: HeadlessCLIFixture {
     private func finish(_ cursor: PaneCursor, token: UUID = UUID()) throws {
         try remote.accept(PaneFrame(cursor: cursor, kind: .snapshotChunk(offset: 1), bytes: Data([2])))
         try remote.accept(PaneFrame(cursor: cursor, kind: .snapshotEnd(token: token)))
+    }
+
+    func testBatchedOutputAdvancesSequenceAndCannotCrossGeometryOrGaps() throws {
+        let cursor = cut()
+        try start(cursor)
+        try finish(cursor)
+        try remote.confirmReady(cursor)
+        var first = PaneFrame(cursor: cursor.at(41), kind: .output, bytes: Data([1]))
+        XCTAssertFalse(first.appendOutput(Data([2]), sequence: 43))
+        XCTAssertTrue(first.appendOutput(Data([2, 3]), sequence: 42))
+        XCTAssertThrowsError(try first.payload(compact: false))
+        let decoded = try PaneFrame(payload: first.payload())
+        XCTAssertEqual(decoded.bytes, Data([1, 2, 3]))
+        XCTAssertEqual(decoded.lastSequence, 42)
+        try remote.accept(decoded)
+        var geometry = PaneFrame(cursor: cursor.at(43), kind: .geometry(larger))
+        XCTAssertFalse(geometry.appendOutput(Data([4]), sequence: 44))
+        try remote.accept(geometry)
+        XCTAssertEqual(view.appliedSequences, [41, 43])
+        XCTAssertThrowsError(try remote.accept(first))
+    }
+
+    func testPolicyChangeRequiresFreshCutBeforeMoreOutput() throws {
+        let first = cut()
+        try start(first)
+        try finish(first)
+        try remote.confirmReady(first)
+        XCTAssertThrowsError(try remote.accept(PaneFrame(cursor: first.at(41), kind: .policy(revision: 1))))
+        XCTAssertFalse(view.mounted)
+        let next = cut().at(41)
+        try start(next)
+        try finish(next)
+        try remote.confirmReady(next)
+        XCTAssertTrue(view.mounted)
     }
 
     func testLossDuringSnapshot() throws {
@@ -148,6 +184,19 @@ final class RemoteSurfaceTests: HeadlessCLIFixture {
         XCTAssertThrowsError(try remote.accept(PaneFrame(cursor: old.at(41), kind: .output, bytes: Data([4]))))
         XCTAssertFalse(view.mounted)
         XCTAssertTrue(view.appliedSequences.isEmpty)
+    }
+
+    func testPasteTooLargeReportsLimitWithoutSendingPartialInput() throws {
+        let cursor = cut()
+        try start(cursor)
+        try finish(cursor)
+        try remote.confirmReady(cursor)
+        let before = client.frames.count
+        XCTAssertFalse(remote.paste(Data(count: 256 * 1024 + 1), from: cursor))
+        XCTAssertEqual(client.frames.count, before)
+        XCTAssertEqual(view.rejectedPasteLimit, 256 * 1024)
+        XCTAssertTrue(remote.paste(Data(count: 256 * 1024), from: cursor))
+        XCTAssertEqual(client.frames.last?.bytes.count, 256 * 1024)
     }
 
     func testPasteIsBoundToLiveSurface() throws {

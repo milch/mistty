@@ -321,6 +321,12 @@ install-release: bundle-release
 #      shell hosting `just` dies along with the app it's quitting and
 #      the rm/mv never runs.
 #   3. If the destination isn't running, swap immediately.
+gui_executable := '/Contents/MacOS/Mistty([[:space:]]|$)'
+
+[private]
+_gui-running app:
+    @if pgrep -afq "^{{app}}{{gui_executable}}" 2>/dev/null; then echo running; else echo stopped; fi
+
 [private]
 _atomic-install src dst:
     #!/usr/bin/env bash
@@ -332,7 +338,7 @@ _atomic-install src dst:
     rm -rf "$NEW"
     cp -R "$SRC" "$NEW"
 
-    if pgrep -afq "$DST/Contents/MacOS/" 2>/dev/null; then
+    if [[ $(just _gui-running "$DST") == running ]]; then
       # The helper has to survive the calling shell's death — when
       # `just install-release` is invoked from inside the running
       # Mistty, AppKit's quit teardown kills our process group along
@@ -345,7 +351,7 @@ _atomic-install src dst:
     #!/bin/bash
     exec >> /tmp/mistty-install.log 2>&1
     echo "[\$(date)] helper started; waiting for $DST to exit"
-    while pgrep -afq "$DST/Contents/MacOS/" 2>/dev/null; do
+    while pgrep -afq "^$DST{{gui_executable}}" 2>/dev/null; do
       sleep 0.1
     done
     sleep 0.5
@@ -409,7 +415,7 @@ run worktree="":
     # will swap + relaunch — racing with `open` here would either launch
     # the old bundle or fight the helper. Sample state BEFORE install so
     # we know which branch took.
-    pgrep -afq "$APP/Contents/MacOS/" 2>/dev/null && was_running=1 || was_running=0
+    was_running=$(just _gui-running "$APP")
     if [ -z "{{worktree}}" ]; then
       just install
     else
@@ -420,7 +426,7 @@ run worktree="":
       fi
       (cd "$DIR" && just install)
     fi
-    if [ "$was_running" -eq 0 ]; then
+    if [ "$was_running" = stopped ]; then
       open "$APP"
     fi
 
@@ -429,7 +435,7 @@ run-release worktree="":
     #!/usr/bin/env bash
     set -euo pipefail
     APP=/Applications/Mistty.app
-    pgrep -afq "$APP/Contents/MacOS/" 2>/dev/null && was_running=1 || was_running=0
+    was_running=$(just _gui-running "$APP")
     if [ -z "{{worktree}}" ]; then
       just install-release
     else
@@ -440,7 +446,7 @@ run-release worktree="":
       fi
       (cd "$DIR" && just install-release)
     fi
-    if [ "$was_running" -eq 0 ]; then
+    if [ "$was_running" = stopped ]; then
       open "$APP"
     fi
 

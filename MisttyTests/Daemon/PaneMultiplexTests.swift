@@ -11,6 +11,34 @@ final class PaneMultiplexTests: HeadlessCLIFixture {
     private var snapshotSize = 0
     private var configRevision: UInt64 = 0
 
+    func testAttachmentRefreshesDetachedConfigBeforeFirstSnapshot() throws {
+        let paths = try startPane()
+        let file = URL(filePath: paths.directory).appendingPathComponent(".config/mistty/config.toml")
+        try FileManager.default.createDirectory(at: file.deletingLastPathComponent(), withIntermediateDirectories: true)
+        try connect(paths)
+        defer { channel.disconnect() }
+        let original = try XCTUnwrap(state.activePane?.identity)
+        func reattach(_ contents: String) throws {
+            channel.disconnect()
+            try contents.write(to: file, atomically: true, encoding: .utf8)
+            try connect(paths)
+            XCTAssertEqual(state.activePane?.identity, original)
+        }
+        let changed = "scrollback_lines = 0\n[[popup]]\nname = 'after'\ncommand = '/bin/cat'\n"
+        try reattach(changed)
+        _ = try cuts([original])
+        XCTAssertEqual(configRevision, 1)
+        try cli(paths, ["popup", "toggle", "after"])
+        try reattach(changed)
+        _ = try cuts([original])
+        XCTAssertEqual(configRevision, 1)
+        try reattach("[broken")
+        guard case .control(.reloadFailed) = try next() else { return XCTFail("Expected invalid config warning") }
+        try cli(paths, ["popup", "toggle", "after"])
+        _ = try cuts([original])
+        XCTAssertEqual(configRevision, 1)
+    }
+
     private func open(_ paths: DaemonPaths) throws -> (FileHandle, Welcome) {
         let fd = UnixSocket.connect(path: paths.gui)
         guard fd >= 0 else { throw POSIXError(.ECONNREFUSED) }
@@ -21,7 +49,7 @@ final class PaneMultiplexTests: HeadlessCLIFixture {
     }
 
     private func connect(_ paths: DaemonPaths) throws {
-        let (socket, welcome) = try open(paths)
+        let (welcome, socket) = try connectGUI(paths)
         attachment = try XCTUnwrap(welcome.attachment)
         channel = try Channel(socket: socket)
         guard case .control(.snapshot(let snapshot)) = try channel.read(deadline: .now() + 3) else {
@@ -88,6 +116,37 @@ final class PaneMultiplexTests: HeadlessCLIFixture {
         _ = try grid(paths, containing: "loaded")
     }
 
+    func testInputImmediatelyBeforeHideReachesOnlyOriginalJob() throws {
+        let paths = try start()
+        try cli(paths, ["window", "create"])
+        try perl(paths, #"""
+        print "loaded";
+        expect("q");
+        print "\e]52;c;?\a";
+        expect("\e]52;c;\a");
+        expect("end\r");
+        print "committed";
+        expect("fresh");
+        print "only-fresh";
+        sleep 10;
+        """#)
+        try connect(paths)
+        defer { channel.disconnect() }
+        let pane = try XCTUnwrap(state.activePane?.identity)
+        let cut = try XCTUnwrap(cuts([pane])[pane])
+        send(cut, .input(attachment: attachment), "q")
+        while true {
+            if case .control(.clipboard(.request)) = try next() { break }
+        }
+        for part in ["en", "d", "\r"] { send(cut, .input(attachment: attachment), part) }
+        send(.unsubscribe(pane, generation: cut.generation))
+        send(cut, .input(attachment: attachment), "stale")
+        _ = try grid(paths, containing: "committed")
+        let current = try XCTUnwrap(cuts([pane])[pane])
+        send(current, .input(attachment: attachment), "fresh")
+        try output(current, containing: "only-fresh")
+    }
+
     func testOrderedCutsAndReveal() throws {
         let paths = try start()
         try cli(paths, ["window", "create"])
@@ -125,6 +184,46 @@ final class PaneMultiplexTests: HeadlessCLIFixture {
         XCTAssertFalse(value.contains("stale"))
         XCTAssertFalse(value.contains("wrong"))
         XCTAssertTrue(value.contains("hidden"))
+    }
+
+    func testDetachedTerminalColorsAndOverridesSurviveReload() throws {
+        let paths = try start()
+        let home = URL(filePath: paths.directory)
+        let config = home.appendingPathComponent(".config/mistty/config.toml")
+        let theme = home.appendingPathComponent("Mistty.app/Contents/Resources/ghostty/themes/Test Light")
+        for file in [config, theme] {
+            try FileManager.default.createDirectory(at: file.deletingLastPathComponent(), withIntermediateDirectories: true)
+        }
+        try "background = #ffeecc\nforeground = #123456\npalette = 3=#112233\n"
+            .write(to: theme, atomically: true, encoding: .utf8)
+        try """
+        [ghostty]
+        theme = 'dark:Missing,light:Test Light'
+        window-theme = 'light'
+        foreground = '#456789'
+        palette-generate = true
+        palette = ['17=#112233']
+        """.write(to: config, atomically: true, encoding: .utf8)
+        try cli(paths, ["config", "reload"])
+        try cli(paths, ["window", "create"])
+        try perl(paths, #"""
+        print "\e[?996n\e]10;?\e\\\e]11;?\e\\\e]4;3;?\e\\\e]4;17;?\e\\";
+        expect("\e[?997;2n");
+        expect("\e]10;rgb:4545/6767/8989\e\\");
+        expect("\e]11;rgb:ffff/eeee/cccc\e\\");
+        expect("\e]4;3;rgb:1111/2222/3333\e\\");
+        expect("\e]4;17;rgb:1111/2222/3333\e\\");
+        print "\e]11;#123456\e\\loaded";
+        expect("x");
+        print "\e]11;?\e\\\e]111\e\\\e]11;?\e\\";
+        expect("\e]11;rgb:1212/3434/5656\e\\\e]11;rgb:2828/2c2c/3434\e\\");
+        print "reset-ok";
+        sleep 10;
+        """#)
+        try "".write(to: config, atomically: true, encoding: .utf8)
+        try cli(paths, ["config", "reload"])
+        try cli(paths, ["pane", "send-keys", "x", "--pane", "1"])
+        _ = try grid(paths, containing: "reset-ok")
     }
 
     func testReloadFailureRetainsPolicy() throws {
@@ -242,15 +341,7 @@ final class PaneMultiplexTests: HeadlessCLIFixture {
         send(.focus(nil, through: 0))
         try output(cut, containing: "unfocused")
         try cli(paths, ["config", "reload"])
-        var relayed = false
-        var policy = false
-        while !relayed || !policy {
-            switch try next() {
-            case .control(.reloaded(1)): relayed = true
-            case .pane(let frame) where frame.kind == .policy(revision: 1): policy = true
-            default: throw DaemonFixture.Failure.missingFrame
-            }
-        }
+        guard case .control(.reloaded(0)) = try next() else { return XCTFail("Unchanged policy restarted pane") }
     }
 
     func testFocusChangesPrecedeBackToBackKeys() throws {
@@ -283,6 +374,8 @@ final class PaneMultiplexTests: HeadlessCLIFixture {
         defer { channel.disconnect() }
         let pane = try XCTUnwrap(state.activePane?.identity)
         let cut = try XCTUnwrap(cuts([pane])[pane])
+        send(.resync)
+        while true { if case .control(.snapshot) = try next() { break } }
         func requestText(_ respond: (UUID) -> Void) throws -> String {
             let fd = UnixSocket.connect(path: paths.cli)
             guard fd >= 0 else { throw POSIXError(.ECONNREFUSED) }
@@ -304,6 +397,37 @@ final class PaneMultiplexTests: HeadlessCLIFixture {
             send(.unsubscribe(pane, generation: cut.generation))
             send(.viewport($0, cut, "late"))
         }.contains("loaded"))
+    }
+
+    func testUIAndClipboardReloadPreserveLiveStream() throws {
+        let paths = try start()
+        let config = URL(filePath: paths.directory).appendingPathComponent(".config/mistty/config.toml")
+        try FileManager.default.createDirectory(at: config.deletingLastPathComponent(), withIntermediateDirectories: true)
+        try cli(paths, ["window", "create"])
+        try perl(paths, #"""
+        print "loaded";
+        expect("a");
+        print "ui-ok";
+        expect("b");
+        print "\e]52;c;?\a";
+        expect("\e]52;c;\a");
+        print "clipboard-ok";
+        sleep 10;
+        """#)
+        try connect(paths)
+        defer { channel.disconnect() }
+        let pane = try XCTUnwrap(state.activePane?.identity)
+        let cut = try XCTUnwrap(cuts([pane])[pane])
+        for (contents, key, marker) in [
+            ("sidebar_visible = false", "a", "ui-ok"),
+            ("[ghostty]\nclipboard-read = 'deny'", "b", "clipboard-ok")
+        ] {
+            try contents.write(to: config, atomically: true, encoding: .utf8)
+            send(.reload)
+            guard case .control(.reloaded(0)) = try next() else { return XCTFail("Unexpected terminal reset") }
+            send(cut, .input(attachment: attachment), key)
+            try output(cut, containing: marker)
+        }
     }
 
     func testReloadClearsDisabledScrollbackBeforeNewCut() throws {
@@ -347,7 +471,9 @@ final class PaneMultiplexTests: HeadlessCLIFixture {
         var previous: PaneCursor?
         var reload: UInt64?
         client.onReload = { reload = $0 }
-        for _ in 0..<2 {
+        let config = URL(filePath: paths.directory).appendingPathComponent(".config/mistty/config.toml")
+        try FileManager.default.createDirectory(at: config.deletingLastPathComponent(), withIntermediateDirectories: true)
+        for limit in [500, 200] {
             let stream = try await client.subscribe(pane)
             var cursor: PaneCursor?
             var received = false
@@ -367,6 +493,7 @@ final class PaneMultiplexTests: HeadlessCLIFixture {
                     }
                     XCTAssertTrue(client.send(PaneFrame(cursor: cut, kind: .input(attachment: id),
                                                         bytes: Data("value\n".utf8))))
+                    try "scrollback_lines = \(limit)".write(to: config, atomically: true, encoding: .utf8)
                     client.reloadConfig()
                 case .policy:
                     received = true
@@ -415,7 +542,7 @@ final class PaneMultiplexTests: HeadlessCLIFixture {
         expect("\e[I");
         print "focused";
         expect("Q");
-        print "\r" x (6 * 1024 * 1024);
+        print "\r" x (16 * 1024 * 1024);
         print "\e]9;missed\adrained";
         expect("\e[O");
         print "blurred";

@@ -17,7 +17,15 @@ This page is the reference; the sample file is the quickest way to see everythin
 
 ## Reloading
 
-Changes apply when the config is reloaded. Bind a chord to the `reload_config` action (it has no default — see [Shortcuts](#shortcuts)), run `mistty-cli config reload`, or edit the config from Mistty's Settings window. If the file has a syntax error or a shortcut conflict, the reload is rejected and the previous good config stays in effect.
+Mistty reads your config when the GUI opens or reconnects to a running daemon. If you edited the file while the GUI was closed, you can use the updated settings as soon as you reattach. To apply edits immediately, run `mistty-cli config reload`, save in Settings or bind the [`reload_config` shortcut](#shortcuts). A TOML syntax error leaves the running daemon's last valid settings in effect.
+
+| When changes apply | Examples |
+| --- | --- |
+| On reload or reattach | Popup definitions, notifications, clipboard policy, terminal colors, cursor and scrollback limits. The GUI also refreshes fonts and shortcuts. Reducing the scrollback limit can remove existing history. |
+| When creating a new job | Shell command, environment variables and shell integration. Existing shells and running popup processes keep their original launch settings. |
+| After a full restart | Switching [daemon mode](#daemon) or replacing a running daemon binary. Save your work before stopping the daemon. This closes every pane. |
+
+Only changes to terminal colors or scrollback limits require a fresh snapshot of each visible pane. UI and clipboard changes preserve scroll position, selection and copy mode. With a paired light and dark theme, the daemon checks the macOS appearance every second, even when the GUI is closed. Set `window-theme` to `light` or `dark` to keep one variant.
 
 Some settings are passed straight through from Mistty to the Ghostty rendering layer. To see those settings, run `mistty-cli config show`.
 
@@ -29,12 +37,23 @@ Some settings are passed straight through from Mistty to the Ghostty rendering l
 | `font_family`       | string | _(Ghostty default)_       | Monospace font family (Ghostty `font-family`). Leave unset to keep Ghostty's own font list.                                                                                                         |
 | `cursor_style`      | string | `"block"`                 | Cursor shape: `block`, `bar`, or `underline` (Ghostty `cursor-style`).                                                                                                                              |
 | `scrollback_lines`  | int    | _Ghostty default (50 MB)_ | Scrollback buffer size in lines (Ghostty `scrollback-limit-lines`). `0` disables scrollback.                                                                                                        |
-| `sidebar_visible`   | bool   | `true`                    | Show the sidebar on launch. Toggle at runtime with `Cmd+S`.                                                                                                                                         |
+| `sidebar_visible`   | bool   | `true`                    | Default for new windows. Restored windows keep their visibility. Toggle with `Cmd+S`.                                                                                                                                         |
 | `scroll_multiplier` | float  | `2.0`                     | Multiplier for trackpad / Magic Mouse precision scroll deltas. `1.0` = raw macOS deltas (usually too fast). Mouse-wheel scrolling is unaffected — use `[ghostty] mouse-scroll-multiplier` for that. |
 | `zoxide_path`       | string | _(auto-detected)_         | Absolute path to the `zoxide` binary. Skips Mistty's probe of common install locations. Leading `~` is expanded.                                                                                    |
 | `debug_logging`     | bool   | `false`                   | Write diagnostic logs to `~/Library/Logs/Mistty/mistty-debug.log`. For troubleshooting only — small per-write overhead.                                                                             |
 
 A `scrollback-limit-bytes` set in `~/.config/mistty/ghostty.conf` still applies alongside `scrollback_lines`; whichever limit is reached first wins.
+
+## `[daemon]`
+
+`enabled` defaults to `true` and is read at startup. Quitting Mistty with `Cmd+Q` leaves jobs running. Reopening Mistty attaches to the live workspace, even when the setting has since changed. With no running daemon, a missing config file uses the default. An unreadable file, invalid TOML or a non-boolean `daemon.enabled` starts the GUI in direct mode.
+
+To use direct mode, add the following setting to `~/.config/mistty/config.toml`. Save your work, choose **Mistty → Quit and End All Sessions…** to stop the daemon and its jobs, then relaunch. Reloading the config alone cannot switch modes.
+
+```toml
+[daemon]
+enabled = false
+```
 
 ## `[ssh]`
 
@@ -153,7 +172,7 @@ Use it for themes and colors, advanced font rendering, mouse/selection behavior,
 
 ## `[[restore.command]]` — state restoration
 
-When Mistty restarts, it restores your windows, sessions, tabs, panes, and working directories. If a foreground Claude Code or Codex integration reported a session UUID, Mistty resumes that conversation automatically. This takes precedence over restore rules and skips replaying the original arguments. Reopening a closed window works the same way.
+These rules apply to cold restoration after a CLI daemon stop or daemon loss, direct-mode restoration and reopening closed windows. Reconnecting to a live daemon keeps the original jobs running. If a foreground Claude Code or Codex integration reported a session UUID, Mistty resumes that conversation automatically. This takes precedence over restore rules and skips replaying the original arguments. Reopening a closed window works the same way.
 
 Restored conversations keep their Done status and whether the completion is unread. Mistty waits for fresh agent reports before showing Working or Waiting.
 

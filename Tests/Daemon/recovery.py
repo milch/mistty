@@ -79,8 +79,18 @@ def recovery(fixture, choice, native):
     job, = children(daemon)
     checkpoint = fixture.root / "mistty-dev-recovery.json"
     saved = checkpoint.read_bytes()
-    require(fixture.matches(daemon, "misttyd"), "Daemon loss target")
-    os.kill(daemon, signal.SIGKILL)
+    def lose_daemon():
+        require(fixture.matches(daemon, "misttyd"), "Daemon loss target")
+        os.kill(daemon, signal.SIGKILL)
+
+    if native and choice == "restore":
+        with fixture.gui() as gui:
+            wait_for(lambda: fixture.inspect()["rendered"], "GUI before daemon crash")
+            lose_daemon()
+            wait_for(lambda: not fixture.inspect()["attachment"], "Disconnected GUI after crash")
+            require(fixture.matches(gui), "Unexpected loss must not terminate GUI")
+    else:
+        lose_daemon()
     wait_for(lambda: gone(daemon) and gone(job), "Lost daemon and child")
     require(all((fixture.root / f"mistty-dev{suffix}.sock").is_socket() for suffix in ("", "-gui")),
             "Stale fixture endpoints")
@@ -102,16 +112,48 @@ def recovery(fixture, choice, native):
                 "--instance", previous["instance"])
     else:
         require(json.loads(call("window", "list")) == [] and not children(owner(fixture)), "Fresh start")
-    call("daemon", "stop", "--yes")
+    call("daemon", "stop", "--yes", "--discard")
     require(json.loads(checkpoint.read_text())["windows"] == [], "Intentional empty marker")
     if native:
         direct(fixture)
     print(f"PASS daemon loss, {choice}, stop" + (", direct IPC after crash and stop" if native else ""))
 
 
+def attached_stop(fixture):
+    call = fixture.call
+    with fixture.gui(end=True):
+        call("session", "create", "--directory", str(fixture.root))
+        wait_for(lambda: fixture.inspect()["rendered"], "Live shell before CLI stop")
+        before = json.loads(call("pane", "active"))
+        daemon = owner(fixture)
+        job, = children(daemon)
+        require("1 pane" in refused(fixture, "daemon", "stop"), "Require explicit CLI confirmation")
+        checkpoint = fixture.root / "mistty-dev-recovery.json"
+        checkpoint.chmod(0o644)
+        try:
+            refused(fixture, "daemon", "stop", "--yes")
+            require(fixture.inspect()["attachment"] and owner(fixture) == daemon, "Failed stop keeps GUI")
+        finally:
+            checkpoint.chmod(0o600)
+        call("pane", "run-command", '"$GHOSTTY_BIN_DIR/mistty-cli" daemon stop --yes')
+        wait_for(lambda: gone(daemon) and gone(job), "Stop initiated in the GUI pane")
+    with fixture.gui(recovery="restore", end=True):
+        current = json.loads(call("pane", "active"))
+        require(current["id"] == before["id"] and current["instance"] != before["instance"]
+                and current["epoch"] != before["epoch"], "CLI stop restored new job in same pane")
+        wait_for(lambda: fixture.inspect()["rendered"], "Restored pane")
+        call("daemon", "stop", "--yes")
+    with fixture.gui(recovery="fresh"):
+        require(fixture.inspect()["panes"] == 0, "Fresh start after external CLI stop")
+    print("PASS failed stop stays attached, in-pane and external CLI stop quit GUI, restore and fresh start")
+
+
 if __name__ == "__main__":
     if "--headless" in sys.argv:
         fixture_cleanup()
+    else:
+        with bundled() as fixture:
+            attached_stop(fixture)
     with bundled() as fixture:
         login(fixture)
     for choice in ("restore", "fresh"):

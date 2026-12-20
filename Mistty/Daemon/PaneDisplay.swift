@@ -39,7 +39,7 @@ final class PaneDisplay: RemoteSurfaceSink {
       while !Task.isCancelled {
         let start = ContinuousClock.now
         do {
-          let stream = try await client.subscribe(identity)
+          let stream = try await client.subscribe(identity, deliver: remote.accept)
           for try await frame in stream {
             try Task.checkCancellation()
             if case .resync(let reason) = frame.kind { throw RemoteSurface.Failure.resync(reason) }
@@ -68,8 +68,12 @@ final class PaneDisplay: RemoteSurfaceSink {
           throw RemoteSurface.Failure.disconnected
         } catch {
           guard !Task.isCancelled else { return }
+          #if MISTTY_PROFILE
+          FileHandle.standardOutput.write(Data("rejected pane stream \(error)\n".utf8))
+          #endif
           client.unsubscribe(identity)
           remote.disconnect()
+          if case RemoteSurface.Failure.policyChanged = error { continue }
           switch error {
           case RemoteSurface.Failure.resync(.snapshotTooLarge):
             pane.connectionMessage = "Terminal snapshot exceeds the transfer limit"
@@ -130,6 +134,9 @@ final class PaneDisplay: RemoteSurfaceSink {
     #if MISTTY_PROFILE
     pending?.remote?.transferTime = transfer
     #endif
+    if let surface = pending?.remote?.surface {
+      GhosttyAppManager.shared.applyConfig(to: surface)
+    }
     return pending != nil
   }
 
@@ -151,6 +158,14 @@ final class PaneDisplay: RemoteSurfaceSink {
       store?.reviewFocusedPane()
     }
     cursor = nil
+  }
+
+  func pasteTooLarge(limit: Int) {
+    guard let window = pane.surfaceViewIfLoaded?.window, window.attachedSheet == nil else { return }
+    let alert = NSAlert()
+    alert.messageText = "Paste too large"
+    alert.informativeText = "Daemon mode accepts up to \(limit / 1024) KiB per paste. Try pasting in smaller parts."
+    alert.beginSheetModal(for: window)
   }
 
   func apply(_ frame: PaneFrame) -> Bool {

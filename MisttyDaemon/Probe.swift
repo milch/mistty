@@ -12,6 +12,7 @@ enum Probe {
         let attention: Bool?
         let clipboard: Bool?
         let registry: Bool?
+        let appearance: Bool?
         let recovery: Bool?
         let coldJobs: Bool?
         let checkpoint: Bool?
@@ -33,7 +34,7 @@ enum Probe {
     static func run() async throws {
         guard let frame = readLine() else { throw CocoaError(.fileReadCorruptFile) }
         let request = try JSONDecoder().decode(Request.self, from: Data(frame.utf8))
-        if request.registry == true || request.workspace == true || request.attention == true || request.clipboard == true
+        if request.appearance == true || request.registry == true || request.workspace == true || request.attention == true || request.clipboard == true
             || request.oversizedImport == true || request.recovery == true || request.coldJobs == true || request.checkpoint == true {
             let root = URL(filePath: "/private/tmp/mistty-" + UUID().uuidString)
             try FileManager.default.createDirectory(at: root, withIntermediateDirectories: false,
@@ -47,6 +48,7 @@ enum Probe {
             else if request.checkpoint == true { data = try await fixture.checkpoint() }
             else if request.clipboard == true { data = try await fixture.clipboard() }
             else if request.attention == true { data = try await fixture.attention() }
+            else if request.appearance == true { data = try await fixture.appearance() }
             else if request.registry == true { data = try fixture.launch() }
             else { data = try await fixture.workspace() }
             try FileHandle.standardOutput.write(contentsOf: data + [10])
@@ -111,6 +113,7 @@ extension Probe {
         let failedExec: Bool
         let failedDirectory: Bool
         let detachedWriterCompleted: Bool
+        let graceful, escalated, backgroundSurvived: Bool
         let explicitCloseReaped: Bool
         let heldSlaveReaped: Bool
         let fullInputDelivered: Bool
@@ -147,6 +150,9 @@ extension Probe {
         let failedExec = fails(missing.path, in: cwd)
         let failedDirectory = fails("/bin/sh", in: missing)
         let failures = OSAllocatedUnfairLock(initialState: [POSIXError]())
+        let rawJob = try PTYJob.spawn(argv: ["/bin/sleep", "10"], cwd: cwd, env: env, size: size, suspended: true)
+        rawJob.close()
+        try until { kill(rawJob.pid, 0) != 0 && errno == ESRCH }
         let forced = try PaneWorker(argv: ["/bin/sh", "-c", "stty raw -echo; echo waiting; exec sleep 10"],
                                     cwd: cwd, env: env, size: size, onWriterFailure: { failure in
             failures.withLock { $0.append(failure) }
@@ -159,6 +165,47 @@ extension Probe {
         let writerFailed = forced.writerFailure?.code == .EPIPE &&
             failures.withLock { $0.map(\.code) == [.EPIPE] }
         let explicitCloseReaped = reaped(forced.pid)
+        let cleanup = try PaneWorker(argv: ["/bin/sh", "-c", """
+            set -m
+            trap 'head -c 262144 /dev/zero; echo ok > cleanup; exit 0' HUP
+            (trap '' HUP; exec /bin/sleep 5) &
+            echo $! > background
+            echo armed
+            read line
+            """], cwd: cwd, env: env, size: size) { _ in }
+        try until { try cleanup.text().contains("armed") }
+        let background = try String(contentsOf: cwd.appendingPathComponent("background"), encoding: .utf8)
+        guard let backgroundPID = pid_t(background.trimmingCharacters(in: .whitespacesAndNewlines)),
+              getpgid(backgroundPID) == backgroundPID else { throw POSIXError(.EINVAL) }
+        cleanup.close()
+        let shell = try PaneWorker(argv: ["/bin/bash", "--noprofile", "--norc", "-i"],
+                                   cwd: cwd, env: env, size: size) { _ in }
+        try until { try shell.text().contains("READY>") }
+        let command = #"/bin/sh -c 'trap "echo ok > foreground; exit 0" HUP; echo fg"ready"; read line'"#
+        try shell.write(Data((command + "\n").utf8))
+        try until { try shell.text().contains("fgready") && shell.foregroundGroup() != shell.pid }
+        shell.close()
+        let graceful = ["cleanup", "foreground"].allSatisfy {
+            FileManager.default.fileExists(atPath: cwd.appendingPathComponent($0).path)
+        }
+        usleep(400_000)
+        let backgroundSurvived = getpgid(backgroundPID) == backgroundPID && getsid(backgroundPID) == cleanup.pid
+        if backgroundSurvived { kill(backgroundPID, SIGTERM) }
+        let foregroundShell = try PaneWorker(argv: ["/bin/bash", "--noprofile", "--norc", "-i"],
+                                             cwd: cwd, env: env, size: size) { _ in }
+        try until { try foregroundShell.text().contains("READY>") }
+        try foregroundShell.write(Data("/bin/sh -c 'trap \"\" HUP; echo fg\"\"armed; exec /bin/sleep 5'\n".utf8))
+        try until { try foregroundShell.text().contains("fgarmed") }
+        let stubbornGroup = foregroundShell.foregroundGroup()
+        guard stubbornGroup > 1, stubbornGroup != foregroundShell.pid else { throw POSIXError(.EINVAL) }
+        foregroundShell.close()
+        try until { kill(stubbornGroup, 0) != 0 && errno == ESRCH }
+        let stubborn = try PaneWorker(argv: ["/bin/sh", "-c", "trap '' HUP; echo armed; exec /bin/sleep 5"],
+                                      cwd: cwd, env: env, size: size) { _ in }
+        try until { try stubborn.text().contains("armed") }
+        let start = ContinuousClock.now
+        stubborn.close()
+        let escalated = reaped(stubborn.pid) && ContinuousClock.now - start < .seconds(2)
         let heldSlave = try PaneWorker(argv: ["/bin/sh", "-c", "trap '' HUP; sleep 3 & echo held; exit 0"],
                                        cwd: cwd, env: env, size: size) { _ in }
         try until { heldSlave.foregroundGroup() == -1 && fcntl(heldSlave.masterDescriptor, F_GETFD) < 0 }
@@ -205,6 +252,7 @@ extension Probe {
                       openMastersAfterClose: fcntl(job.masterDescriptor, F_GETFD) < 0 ? 0 : 1,
                       reaped: reaped(job.pid), failedExec: failedExec, failedDirectory: failedDirectory,
                       detachedWriterCompleted: try job.text().contains("drainedOK"),
+                      graceful: graceful, escalated: escalated, backgroundSurvived: backgroundSurvived,
                       explicitCloseReaped: explicitCloseReaped, heldSlaveReaped: heldSlaveReaped,
                       fullInputDelivered: fullInputDelivered, resizeRejected: resizeRejected,
                       writerFailed: writerFailed)
@@ -266,7 +314,42 @@ extension Probe {
         catch HeadlessTerminal.Failure.snapshotTooLarge { oversizedRejected = true }
         var corrupt = data
         corrupt[0] ^= 0xff
+        let paced = PaneSubscription(compact: true)
+        let initial = try worker.subscribe(generation: UUID(), to: paced)
+        while true {
+            if case .snapshotEnd = try read(paced).kind { break }
+        }
+        let clock = DispatchTime.now() + .seconds(1)
+        let block = Data(repeating: 65, count: 1024)
+        try worker.apply(.output(block))
+        let first = paced.next(blocking: false, now: clock)
+        try worker.apply(.output(block))
+        let deferred = paced.next(blocking: false, now: clock) == nil
+        try worker.apply(.output(block))
+        let batch = paced.next(blocking: false, now: clock + .milliseconds(3))
+        try worker.apply(.output(wave))
+        let echo = paced.next(blocking: false, now: clock + .milliseconds(3))
+        try worker.apply(.output(block))
+        let restart = paced.next(blocking: false, now: clock + .seconds(1))
+        try worker.apply(.output(block))
+        let pending = paced.next(blocking: false, now: clock + .seconds(1)) == nil
+        try worker.apply(.geometry(size))
+        let flushed = paced.next(blocking: false, now: clock + .seconds(1))
+        let resize = paced.next(blocking: false, now: clock + .seconds(1))
+        let now = clock + .seconds(2)
+        try worker.apply(.output(block))
+        _ = paced.next(blocking: false, now: now)
+        try worker.apply(.output(block))
+        let belowThreshold = paced.next(blocking: false, now: now) == nil
+        try worker.apply(.output(Data(repeating: 65, count: 63 * 1024)))
+        let full = paced.next(blocking: false, now: now)
         let report: [String: Any] = [
+            "threshold": belowThreshold && full?.bytes.count == 64 * 1024,
+            "immediate": first?.bytes == block && echo?.bytes == wave && restart?.bytes == block,
+            "paced": deferred && batch?.bytes == block + block
+                && batch?.cursor.sequence == initial.cursor.sequence + 2
+                && batch?.lastSequence == initial.cursor.sequence + 3,
+            "ordered": pending && flushed?.bytes == block && resize?.kind == .geometry(size),
             "s": cut.cursor.sequence, "events": [geometry, output].map { ["sequence": $0.cursor.sequence] },
             "replica": ["grid": try replica.text()], "reference": ["grid": reference],
             "slow": ["requiresResync": try read(slow).kind == .resync(.overflow)],

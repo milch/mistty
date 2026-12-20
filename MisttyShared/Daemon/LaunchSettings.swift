@@ -71,10 +71,35 @@ package struct IntegrationConfig: Sendable, Equatable {
     }
 }
 
-public struct TerminalPolicy: Sendable {
+package struct TerminalColors: Sendable, Equatable {
+    package var foreground = ""
+    package var background = ""
+    package var cursor = ""
+    package var palette: [String] = []
+    package var generate = false
+    package var harmonious = false
+
+    mutating func apply(_ key: String, _ value: String) {
+        switch key {
+        case "foreground": foreground = value
+        case "background": background = value
+        case "cursor-color": cursor = value
+        case "palette":
+            if value.isEmpty { palette.removeAll() } else { palette.append(value) }
+        case "palette-generate": generate = value == "true"
+        case "palette-harmonious": harmonious = value == "true"
+        default: break
+        }
+    }
+}
+
+public struct TerminalPolicy: Sendable, Equatable {
     static let maximumBytes = 50_000_000
+    package var clipboardReadDenied = false
+    package var clipboardWriteDenied = false
     package var scrollbackBytes = maximumBytes
     package var scrollbackLines: Int?
+    package var colors = TerminalColors()
     package var cursorStyle = "block"
     package var blink = true
 
@@ -90,6 +115,7 @@ package struct LaunchConfig {
     package var overrides: [String: String] = [:]
     private var features: Set<String> = ["cursor", "path", "title"]
     package var terminal = TerminalPolicy()
+    private(set) var appearanceColors: (light: TerminalColors, dark: TerminalColors)?
 
     package var shellFeatures: String? {
         guard !features.isEmpty else { return nil }
@@ -104,19 +130,35 @@ package struct LaunchConfig {
         self.init(ghostty: raw, table: toml.flatMap { try? TOMLTable(string: $0) })
     }
 
-    init(ghostty raw: String?, table: TOMLTable?) {
-        if let raw {
-            for line in raw.split(whereSeparator: \.isNewline) {
-                guard let i = line.firstIndex(of: "=") else { continue }
-                let key = line[..<i].trimmingCharacters(in: .whitespaces)
-                var value = line[line.index(after: i)...].trimmingCharacters(in: .whitespaces)
-                if value.count >= 2, value.first == "\"", value.last == "\"" {
-                    value.removeFirst()
-                    value.removeLast()
+    init(ghostty raw: String?, table: TOMLTable?, home: URL? = nil, bundleURL: URL? = nil) {
+        let base = raw.map(Self.entries) ?? []
+        let overrides = table?["ghostty"]?.table.map { GhosttyPassthroughConfig.parse($0).entries } ?? []
+        if let home {
+            let entries = base + overrides.map { ($0.key, $0.value) }
+            let theme = entries.last { $0.0 == "theme" }?.1 ?? ""
+            let windowTheme = entries.last { $0.0 == "window-theme" }?.1 ?? ""
+            if !theme.isEmpty {
+                func colors(dark: Bool) -> TerminalColors {
+                    var colors = TerminalColors()
+                    if let contents = Self.themeContents(theme, dark: dark, home: home, bundleURL: bundleURL) {
+                        for (key, value) in Self.entries(contents) { colors.apply(key, value) }
+                    }
+                    return colors
                 }
-                apply(key, value)
+                if windowTheme != "light", windowTheme != "dark", theme.contains(",") {
+                    var light = colors(dark: false)
+                    var dark = colors(dark: true)
+                    for (key, value) in entries {
+                        light.apply(key, value)
+                        dark.apply(key, value)
+                    }
+                    appearanceColors = (light, dark)
+                } else {
+                    terminal.colors = colors(dark: windowTheme == "dark")
+                }
             }
         }
+        for (key, value) in base { apply(key, value) }
         if let table {
             if let style = table["cursor_style"]?.string, !style.isEmpty { terminal.cursorStyle = style }
             if let lines = table["scrollback_lines"]?.int, lines >= 0 {
@@ -124,16 +166,49 @@ package struct LaunchConfig {
                 else { terminal.scrollbackLines = lines }
             }
             integrations = IntegrationConfig(table: table["integrations"]?.table)
-            if let ghostty = table["ghostty"]?.table {
-                for entry in GhosttyPassthroughConfig.parse(ghostty).entries {
-                    apply(entry.key, entry.value)
-                }
+            for entry in overrides { apply(entry.key, entry.value) }
+        }
+    }
+
+    private static func themeContents(_ name: String, dark: Bool, home: URL, bundleURL: URL?) -> String? {
+        let prefix = dark ? "dark:" : "light:"
+        let pair = name.split(separator: ",").map { $0.trimmingCharacters(in: .whitespaces) }
+        let selected = pair.first { $0.hasPrefix(prefix) }
+            .map { $0.dropFirst(prefix.count).trimmingCharacters(in: .whitespaces) } ?? name
+        let urls: [URL]
+        if selected.hasPrefix("/") { urls = [URL(filePath: selected)] }
+        else if selected.hasPrefix("~/") { urls = [home.appendingPathComponent(String(selected.dropFirst(2)))] }
+        else {
+            guard !selected.isEmpty, !selected.contains("/") else { return nil }
+            urls = [home.appendingPathComponent(".config/ghostty/themes"),
+                    bundleURL?.appendingPathComponent("Contents/Resources/ghostty/themes")]
+                .compactMap { $0?.appendingPathComponent(selected) }
+        }
+        for url in urls {
+            guard let info = try? url.resourceValues(forKeys: [.isRegularFileKey, .fileSizeKey]),
+                  info.isRegularFile == true, let size = info.fileSize, size <= 1_048_576 else { continue }
+            if let contents = try? String(contentsOf: url, encoding: .utf8) { return contents }
+        }
+        return nil
+    }
+
+    private static func entries(_ raw: String) -> [(String, String)] {
+        return raw.split(whereSeparator: \.isNewline).compactMap { line in
+            guard let i = line.firstIndex(of: "=") else { return nil }
+            let key = line[..<i].trimmingCharacters(in: .whitespaces)
+            var value = line[line.index(after: i)...].trimmingCharacters(in: .whitespaces)
+            if value.count >= 2, value.first == "\"", value.last == "\"" {
+                value.removeFirst()
+                value.removeLast()
             }
+            return (key, value)
         }
     }
 
     private mutating func apply(_ key: String, _ value: String) {
         switch key {
+        case "clipboard-read": terminal.clipboardReadDenied = value == "deny"
+        case "clipboard-write": terminal.clipboardWriteDenied = value == "deny"
         case "command": command = value.isEmpty ? nil : value
         case "term": term = value.isEmpty ? "xterm-ghostty" : value
         case "wait-after-command": waitAfterCommand = value == "true"
@@ -157,7 +232,7 @@ package struct LaunchConfig {
             guard let i = value.firstIndex(of: "="), i != value.startIndex else { return }
             let content = String(value[value.index(after: i)...])
             overrides[String(value[..<i])] = content.isEmpty ? nil : content
-        default: break
+        default: terminal.colors.apply(key, value)
         }
     }
 }

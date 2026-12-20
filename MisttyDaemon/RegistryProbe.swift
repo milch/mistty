@@ -152,6 +152,67 @@ struct RegistryProbe {
             cwd: text.contains(cwd.path), usedLastSize: login.size == size, directArgs: refreshed.argv))
     }
 
+    func appearance() async throws -> Data {
+        func setStyle(_ style: String) {
+            let defaults = UserDefaults.standard
+            defaults.removeVolatileDomain(forName: UserDefaults.argumentDomain)
+            defaults.setVolatileDomain(["AppleInterfaceStyle": style], forName: UserDefaults.argumentDomain)
+        }
+        setStyle("Light")
+        let dir = root.appendingPathComponent(".config/mistty")
+        let themes = root.appendingPathComponent(".config/ghostty/themes")
+        for path in [dir, themes] {
+            try FileManager.default.createDirectory(at: path, withIntermediateDirectories: true)
+        }
+        let config = dir.appendingPathComponent("config.toml")
+        try Data("[ghostty]\ntheme='light:Day,dark:Night'".utf8).write(to: config)
+        try Data("background=#ffffff\nforeground=#111111\npalette=3=#112233".utf8)
+            .write(to: themes.appendingPathComponent("Day"))
+        try Data("background=#000000\nforeground=#eeeeee\npalette=3=#445566".utf8)
+            .write(to: themes.appendingPathComponent("Night"))
+        let owner = try SocketOwner.acquire(paths: DaemonPaths(fixtureRoot: root.path, dev: true))
+        let service = WorkspaceService(handshake: Handshake(), launcher: launcher(), bundleURL: bundle)
+        _ = try await service.initialize(owner: owner, intent: .CLI)
+        _ = try await service.generated(.createWindow())
+        let script = #"""
+        $| = 1;
+        system("/bin/stty", "raw", "-echo") == 0 or die;
+        while (1) {
+            print "\e[?996n\e]10;?\e\\\e]11;?\e\\\e]4;3;?\e\\";
+            my $data = "";
+            while ($data !~ /\e\]4;3;.*\e\\/) {
+                sysread(STDIN, $data, 512, length($data)) or die;
+            }
+            if ($data eq "\e[?997;2n\e]10;rgb:1111/1111/1111\e\\\e]11;rgb:ffff/ffff/ffff\e\\\e]4;3;rgb:1111/2222/3333\e\\") {
+                print "day\n";
+            }
+            if ($data eq "\e[?997;1n\e]10;rgb:eeee/eeee/eeee\e\\\e]11;rgb:0000/0000/0000\e\\\e]4;3;rgb:4444/5555/6666\e\\") {
+                print "night\n";
+            }
+            select undef, undef, undef, 0.1;
+        }
+        """#
+        let state = try await service.generated(.createSession(window: 1, name: "colors", directory: root,
+                                                               exec: "/usr/bin/perl -e '\(script)'")).state
+        guard let pane = state.activePane, let worker = await service.worker(pane.identity) else {
+            throw WorkspaceError.notFound
+        }
+        defer { worker.close() }
+        func saw(_ value: String) async throws -> Bool {
+            let end = ContinuousClock.now + .seconds(2)
+            while ContinuousClock.now < end {
+                if try worker.text().contains(value) { return true }
+                try await Task.sleep(for: .milliseconds(30))
+            }
+            return false
+        }
+        let day = try await saw("day")
+        try Data("[broken".utf8).write(to: config)
+        setStyle("Dark")
+        let night = try await saw("night")
+        return try JSONEncoder().encode(["day": day, "night": night])
+    }
+
     func workspace() async throws -> Data {
         let handshake = Handshake()
         let service = WorkspaceService(handshake: handshake, launcher: launcher(), bundleURL: bundle)
@@ -168,6 +229,58 @@ struct RegistryProbe {
                 try await Task.sleep(for: .milliseconds(5))
             }
         }
+
+        let marker = root.appendingPathComponent("launch-count")
+        let launch = "/bin/sh -c 'echo run >> launch-count; exec /bin/cat'"
+        let model = WorkspaceModel(home: root)
+        let empty = try model.generated(.createWindow()).state
+        let command = WorkspaceCommand.createSession(window: 1, name: "test", directory: root, exec: launch)
+        let proposed = try model.generated(command).state
+        let registry = PaneRegistry(epoch: UUID()) { _, _ in }
+        for restore in [false, true] {
+            do {
+                try registry.reconcile(from: empty, to: proposed, command: command, bundleURL: bundle,
+                                       launcher: launcher(), restoring: restore ? [1: launch] : [:]) {
+                    usleep(150_000)
+                    if restore, let staged = registry.worker(proposed.panes[0].identity) {
+                        checks["heldInput"] = try !staged.text().contains("launch-count")
+                    }
+                    throw POSIXError(.ESTALE)
+                }
+            } catch let error as POSIXError where error.code == .ESTALE {
+                checks[restore ? "noRestore" : "noExec"] = !FileManager.default.fileExists(atPath: marker.path)
+                if FileManager.default.fileExists(atPath: marker.path) { try FileManager.default.removeItem(at: marker) }
+            }
+        }
+        try registry.reconcile(from: empty, to: proposed, command: command, bundleURL: bundle,
+                               launcher: launcher()) {}
+        try await until { (try? Data(contentsOf: marker).isEmpty) == false }
+        registry.close(proposed.panes[0].identity)
+        checks["once"] = try String(contentsOf: marker, encoding: .utf8) == "run\n"
+
+        let hangups = WorkspaceModel(home: root)
+        try hangups.generated(.createWindow())
+        let shell = "/bin/sh -c 'trap \"\" HUP; echo armed; exec /bin/sleep 5'"
+        for index in 0..<5 {
+            let create: WorkspaceCommand = index == 0
+                ? .createSession(window: 1, name: "close", directory: root, exec: shell)
+                : .createTab(session: 1, exec: shell)
+            try hangups.generated(create) { old, proposed in
+                try registry.reconcile(from: old, to: proposed, command: create, bundleURL: bundle,
+                                       launcher: launcher()) {}
+            }
+        }
+        let jobs = hangups.state.panes.compactMap { registry.worker($0.identity) }
+        try await until { try jobs.allSatisfy { try $0.text().contains("armed") } }
+        let closeStart = ContinuousClock.now
+        try hangups.generated(.closeWindow(1)) { old, proposed in
+            try registry.reconcile(from: old, to: proposed, command: .closeWindow(1),
+                                   bundleURL: bundle, launcher: launcher()) {}
+        }
+        checks["nonblockingClose"] = ContinuousClock.now - closeStart < .milliseconds(200)
+        try await until { jobs.allSatisfy { kill($0.pid, 0) != 0 && errno == ESRCH } }
+        checks["parallelHangup"] = ContinuousClock.now - closeStart < .seconds(1)
+            && jobs.count == 5 && jobs.allSatisfy { kill($0.pid, 0) != 0 && errno == ESRCH }
 
         try await send(.createWindow())
         let second = root.appendingPathComponent("second")
@@ -211,8 +324,8 @@ struct RegistryProbe {
         try FileManager.default.createDirectory(at: second, withIntermediateDirectories: false)
         try await send(create)
         _ = try await service.generated(.closeWindow(1))
-        checks["closed"] = await service.worker(original) == nil && worker.foregroundGroup() == -1
-            && job.foregroundGroup() == -1
+        checks["closed"] = await service.worker(original) == nil
+        try await until { worker.foregroundGroup() == -1 && job.foregroundGroup() == -1 }
         let before = await service.revision
         guard chmod(second.path, 0) == 0 else { throw POSIXError(.EACCES) }
         do {

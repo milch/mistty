@@ -215,7 +215,7 @@ struct MisttyConfig: Sendable, Equatable {
   var restore: RestoreConfig = RestoreConfig()
   var notifications: NotificationsConfig = NotificationsConfig()
   var integrations = IntegrationConfig()
-  var daemonEnabled = false
+  var daemonEnabled = DaemonMode.defaultEnabled
 
   /// Absolute path to the `zoxide` binary. When set, `ZoxideService` uses
   /// this directly instead of probing common install locations or spawning
@@ -545,7 +545,9 @@ struct MisttyConfig: Sendable, Equatable {
     if scrollMultiplier != MisttyConfig().scrollMultiplier {
       lines.append("scroll_multiplier = \(scrollMultiplier)")
     }
-    if daemonEnabled { lines += ["", "[daemon]", "enabled = true"] }
+    if daemonEnabled != DaemonMode.defaultEnabled {
+      lines += ["", "[daemon]", "enabled = \(daemonEnabled)"]
+    }
     for popup in popups {
       lines.append("")
       lines.append("[[popup]]")
