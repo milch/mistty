@@ -24,7 +24,7 @@ let package = Package(
         ),
         .target(
             name: "MisttyDaemonCore",
-            dependencies: ["GhosttyVt"],
+            dependencies: ["GhosttyVt", "MisttyShared"],
             path: "MisttyDaemonCore",
             swiftSettings: vtHeaders,
             linkerSettings: [
@@ -33,7 +33,7 @@ let package = Package(
         ),
         .executableTarget(
             name: "MisttyDaemon",
-            dependencies: ["MisttyDaemonCore"],
+            dependencies: ["MisttyDaemonCore", "MisttyShared"],
             path: "MisttyDaemon",
             swiftSettings: vtHeaders
         ),

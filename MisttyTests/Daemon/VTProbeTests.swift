@@ -1,0 +1,32 @@
+import XCTest
+
+final class VTProbeTests: XCTestCase {
+    func testContinuationAndReply() throws {
+        let character = Data("界".utf8)
+        let restored = try DaemonFixture.probe([
+            Data("A".utf8) + character.prefix(1),
+            character.dropFirst() + Data("B\u{1b}]2;ready".utf8),
+            Data("\u{7}\u{1b}[6n".utf8)
+        ])
+        XCTAssertEqual(restored.text, "A界B")
+        XCTAssertEqual(restored.titleEvents, ["ready"])
+        XCTAssertEqual(restored.replies, ["\u{1b}[1;5R"])
+        XCTAssertEqual(restored.deferred, [false, false])
+    }
+
+    func testContinuationLimitDefersUntilGround() throws {
+        let restored = try DaemonFixture.probe([
+            Data("\u{1b}]2;too long".utf8), Data("\u{7}A".utf8), Data("B".utf8)
+        ], limit: 5)
+        XCTAssertEqual(restored.deferred, [true, false])
+        XCTAssertEqual(restored.titleEvents, ["too long"])
+        XCTAssertEqual(restored.text, "AB")
+    }
+
+    func testMultipleTitlesInLargeFrame() throws {
+        let pair = "\u{1b}]2;first\u{7}\u{1b}]2;second\u{1b}\\"
+        let restored = try DaemonFixture.probe([Data(String(repeating: pair, count: 5000).utf8)])
+        XCTAssertEqual(restored.titleEvents.count, 10000)
+        XCTAssertEqual(Array(restored.titleEvents.prefix(2)), ["first", "second"])
+    }
+}

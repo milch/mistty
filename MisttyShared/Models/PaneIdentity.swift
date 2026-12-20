@@ -1,6 +1,6 @@
 import Foundation
 
-public struct PaneIdentity: Equatable, Sendable {
+public struct PaneIdentity: Equatable, Sendable, Codable {
   public let id: Int
   public let instance: UUID
 
