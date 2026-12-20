@@ -19,6 +19,14 @@ final class DaemonFixture {
 
     static func probe(_ chunks: [Data], limit: Int? = nil) throws -> Response {
         let request = try JSONEncoder().encode(Request(chunks: chunks, limit: limit))
+        return try run(request, as: Response.self)
+    }
+
+    static func ptyProbe() throws -> PTYJobTests.Report {
+        try run(Data(#"{"chunks":[],"pty":true}"#.utf8), as: PTYJobTests.Report.self)
+    }
+
+    private static func run<T: Decodable>(_ request: Data, as type: T.Type) throws -> T {
         let process = Process()
         process.executableURL = Bundle(for: DaemonFixture.self).bundleURL
             .deletingLastPathComponent().appendingPathComponent("misttyd")
@@ -58,6 +66,6 @@ final class DaemonFixture {
         guard let data = try response.get(), data.last == 10 else {
             throw Failure.missingFrame
         }
-        return try JSONDecoder().decode(Response.self, from: data)
+        return try JSONDecoder().decode(type, from: data)
     }
 }

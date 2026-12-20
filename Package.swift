@@ -23,8 +23,11 @@ let package = Package(
             path: "\(vtSlice)/Headers"
         ),
         .target(
+            name: "MisttyPTY", path: "MisttyPTY"
+        ),
+        .target(
             name: "MisttyDaemonCore",
-            dependencies: ["GhosttyVt", "MisttyShared"],
+            dependencies: ["GhosttyVt", "MisttyShared", "MisttyPTY"],
             path: "MisttyDaemonCore",
             swiftSettings: vtHeaders,
             linkerSettings: [

@@ -1,5 +1,6 @@
 #if DEBUG
 import Foundation
+import os
 import MisttyDaemonCore
 import MisttyShared
 
@@ -7,6 +8,7 @@ enum Probe {
     private struct Request: Decodable {
         let chunks: [Data]
         let limit: Int?
+        let pty: Bool?
     }
 
     private struct Response: Encodable {
@@ -19,6 +21,11 @@ enum Probe {
     static func run() throws {
         guard let frame = readLine() else { throw CocoaError(.fileReadCorruptFile) }
         let request = try JSONDecoder().decode(Request.self, from: Data(frame.utf8))
+        if request.pty == true {
+            let result = try probePTY()
+            try FileHandle.standardOutput.write(contentsOf: JSONEncoder().encode(result) + [10])
+            return
+        }
         let limit = request.limit ?? HeadlessTerminal.maximumContinuation
         let initial = GridSize(columns: 80, rows: 24, pixelWidth: 800, pixelHeight: 480)
         var terminal = try HeadlessTerminal(size: initial, limit: limit)
@@ -41,6 +48,102 @@ enum Probe {
         }
         response.text = try terminal.text()
         try FileHandle.standardOutput.write(contentsOf: JSONEncoder().encode(response) + [10])
+    }
+}
+
+extension Probe {
+    private struct Report: Encodable {
+        let foregroundGroup: Int32
+        let shellPID: Int32
+        let childGroup: Int32
+        let returnedGroup: Int32
+        let stty: String
+        let tty: String
+        let exitEvents: [Int32]
+        let openMastersAfterClose: Int
+        let reaped: Bool
+        let failedExec: Bool
+        let failedDirectory: Bool
+        let detachedWriterCompleted: Bool
+        let explicitCloseReaped: Bool
+        let heldSlaveReaped: Bool
+        let fullInputDelivered: Bool
+    }
+
+    private static func probePTY() throws -> Report {
+        let cwd = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: cwd, withIntermediateDirectories: false,
+                                                attributes: [.posixPermissions: 0o700])
+        defer { try? FileManager.default.removeItem(at: cwd) }
+        let size = GridSize(columns: 80, rows: 24, pixelWidth: 800, pixelHeight: 480)
+        let env = ["HOME": cwd.path, "PATH": "/bin:/usr/bin", "PS1": "READY>", "TERM": "dumb"]
+        func fails(_ path: String, in directory: URL) -> Bool {
+            do {
+                let job = try PTYJob.spawn(argv: [path], cwd: directory, env: env, size: size)
+                job.close()
+                return false
+            } catch { return (error as? POSIXError)?.code == .ENOENT }
+        }
+        func reaped(_ pid: pid_t) -> Bool {
+            waitpid(pid, nil, WNOHANG) == -1 && errno == ECHILD
+        }
+        func until(_ condition: () throws -> Bool) throws {
+            let end = ContinuousClock.now + .seconds(2)
+            while try !condition() {
+                guard ContinuousClock.now < end else { throw POSIXError(.ETIMEDOUT) }
+                usleep(5000)
+            }
+        }
+
+        let missing = cwd.appendingPathComponent("missing")
+        let failedExec = fails(missing.path, in: cwd)
+        let failedDirectory = fails("/bin/sh", in: missing)
+        let forced = try PaneWorker(argv: ["/bin/sleep", "10"], cwd: cwd, env: env, size: size) { _ in }
+        forced.close()
+        forced.close()
+        let explicitCloseReaped = reaped(forced.pid)
+        let heldSlave = try PaneWorker(argv: ["/bin/sh", "-c", "trap '' HUP; sleep 3 & echo held; exit 0"],
+                                       cwd: cwd, env: env, size: size) { _ in }
+        try until { heldSlave.foregroundGroup() == -1 && fcntl(heldSlave.masterDescriptor, F_GETFD) < 0 }
+        let heldSlaveReaped = reaped(heldSlave.pid)
+        let input = try PaneWorker(argv: ["/bin/sh", "-c",
+            "stty raw -echo; printf '\\033]2;ready\\007'; head -c 131072 | wc -c"],
+            cwd: cwd, env: env, size: size) { _ in }
+        try until { input.title == "ready" }
+        try input.write(Data(repeating: 97, count: 131072))
+        try until { try input.text().contains("131072") }
+        let fullInputDelivered = try input.text().contains("131072")
+        let events = OSAllocatedUnfairLock(initialState: [Int32]())
+        let job = try PaneWorker(argv: ["/bin/bash", "--noprofile", "--norc", "-i"],
+                                 cwd: cwd, env: env, size: size) { status in
+            events.withLock { $0.append(status) }
+        }
+        defer { job.close() }
+        try until { try job.text().contains("READY>") }
+        let foreground = job.foregroundGroup()
+        try job.resize(GridSize(columns: 100, rows: 32, pixelWidth: 1000, pixelHeight: 640))
+        try job.write(Data("tty; stty size; sh -c 'echo child\"\"started; exec sleep 10'\n".utf8))
+        try until {
+            try job.text().contains("childstarted") && job.foregroundGroup() > 0 && job.foregroundGroup() != job.pid
+        }
+        let child = job.foregroundGroup()
+        try job.write(Data([3]))
+        try until { job.foregroundGroup() == job.pid }
+        let returned = job.foregroundGroup()
+        let lines = try job.text().split(separator: "\n").map(String.init)
+        try job.write(Data("head -c 262144 /dev/zero; printf 'drained%s\\n' OK; exit 17\n".utf8))
+        try until { events.withLock { !$0.isEmpty } }
+        job.close()
+        job.close()
+        return Report(foregroundGroup: foreground, shellPID: job.pid, childGroup: child,
+                      returnedGroup: returned, stty: lines.first { $0.contains("32 100") } ?? "",
+                      tty: lines.first { $0.hasPrefix("/dev/") } ?? "",
+                      exitEvents: events.withLock { $0 },
+                      openMastersAfterClose: fcntl(job.masterDescriptor, F_GETFD) < 0 ? 0 : 1,
+                      reaped: reaped(job.pid), failedExec: failedExec, failedDirectory: failedDirectory,
+                      detachedWriterCompleted: try job.text().contains("drainedOK"),
+                      explicitCloseReaped: explicitCloseReaped, heldSlaveReaped: heldSlaveReaped,
+                      fullInputDelivered: fullInputDelivered)
     }
 }
 #endif
