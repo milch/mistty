@@ -11,6 +11,7 @@ enum Probe {
         let pty: Bool?
         let stream: Bool?
         let snapshot: Bool?
+        let size: GridSize?
     }
 
     private struct Response: Encodable {
@@ -33,7 +34,11 @@ enum Probe {
             return
         }
         let limit = request.limit ?? HeadlessTerminal.maximumContinuation
-        let initial = GridSize(columns: 80, rows: 24, pixelWidth: 800, pixelHeight: 480)
+        let initial = request.size ?? GridSize(columns: 80, rows: 24, pixelWidth: 800, pixelHeight: 480)
+        guard Int(initial.rows) * Int(initial.columns) <= 1_048_576,
+              initial.pixelWidth <= UInt16.max, initial.pixelHeight <= UInt16.max else {
+            throw HeadlessTerminal.Failure.invalidConfiguration
+        }
         var terminal = try HeadlessTerminal(size: initial, limit: limit)
         var response = Response()
         for (index, chunk) in request.chunks.enumerated() {

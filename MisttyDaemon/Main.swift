@@ -9,8 +9,8 @@ enum MisttyDaemon {
         #if DEBUG
         let args = CommandLine.arguments
         if args.count >= 5, args[1] == "--proof-root", args[3] == "--" {
-            let root = URL(fileURLWithPath: args[2]).standardizedFileURL
-            guard root.deletingLastPathComponent().path == "/private/tmp",
+            let root = URL(fileURLWithPath: args[2], isDirectory: true)
+            guard args[2] == "/private/tmp/" + root.lastPathComponent,
                   root.lastPathComponent.hasPrefix("mistty-") else { exit(EX_USAGE) }
             do {
                 let server = try AttachmentServer(paths: DaemonPaths(fixtureRoot: root.path)) { epoch in

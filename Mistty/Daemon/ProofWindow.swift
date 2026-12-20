@@ -14,14 +14,19 @@ final class ProofWindow: NSObject, NSApplicationDelegate {
     var window: NSWindow { display.window }
     var terminal: TerminalSurfaceView? { display.terminal }
 
+    private static var driven: Bool {
+        ProcessInfo.processInfo.environment["MISTTY_PROOF_DRIVER"] == "1"
+            && Bundle.main.bundleIdentifier?.hasPrefix("com.mistty.proof.") == true
+    }
+
     static func run() {
         let args = CommandLine.arguments
         guard args.count == 3, args[1] == "--daemon-proof" else { exit(EX_USAGE) }
-        let root = URL(fileURLWithPath: args[2]).standardizedFileURL
-        guard root.deletingLastPathComponent().path == "/private/tmp",
+        let root = URL(fileURLWithPath: args[2], isDirectory: true)
+        guard args[2] == "/private/tmp/" + root.lastPathComponent,
               root.lastPathComponent.hasPrefix("mistty-") else { exit(EX_USAGE) }
         let app = NSApplication.shared
-        app.setActivationPolicy(.regular)
+        app.setActivationPolicy(driven ? .accessory : .regular)
         let delegate = ProofWindow(paths: DaemonPaths(fixtureRoot: root.path))
         app.delegate = delegate
         withExtendedLifetime(delegate) { app.run() }
@@ -42,8 +47,18 @@ final class ProofWindow: NSObject, NSApplicationDelegate {
         menu.addItem(item)
         NSApp.mainMenu = menu
         window.center()
-        window.makeKeyAndOrderFront(nil)
-        NSApp.activate()
+        if Self.driven {
+            window.orderFrontRegardless()
+            Thread.detachNewThread {
+                while let command = readLine() {
+                    DispatchQueue.main.sync { (NSApp.delegate as? ProofWindow)?.drive(command) }
+                }
+                DispatchQueue.main.async { NSApp.terminate(nil) }
+            }
+        } else {
+            window.makeKeyAndOrderFront(nil)
+            NSApp.activate()
+        }
         session = Task { await connect() }
     }
 
@@ -87,6 +102,55 @@ final class ProofWindow: NSObject, NSApplicationDelegate {
                 display.show(next.message)
                 guard let delay = next.delay else { return }
                 try? await Task.sleep(for: delay)
+            }
+        }
+    }
+
+    private func drive(_ command: String) {
+        if command == "quit" { NSApp.terminate(nil); return }
+        guard let terminal, let surface = terminal.surface, let grid = terminal.viewportGridSize(),
+              terminal.window === window, window.isVisible else {
+            FileHandle.standardOutput.write(Data("{}\n".utf8))
+            return
+        }
+        switch command {
+        case "inspect": break
+        case "resize": window.setContentSize(NSSize(width: 690, height: 405))
+        case "scroll": terminal.runBindingAction("scroll_to_top")
+        case "edit": type("imisty", in: terminal)
+        case "append": type("proof", in: terminal)
+        case "exit": type("\u{1b}:q!\r", in: terminal)
+        default: exit(EX_USAGE)
+        }
+        window.displayIfNeeded()
+        ghostty_surface_draw(surface)
+        guard let viewport = terminal.readText(startRow: 0, startCol: 0, endRow: grid.rows - 1,
+                                                endCol: grid.cols - 1),
+              let screen = terminal.readText(startRow: 0, startCol: 0, endRow: Int(UInt32.max),
+                                              endCol: grid.cols - 1, pointTag: GHOSTTY_POINT_SCREEN) else {
+            exit(EX_DATAERR)
+        }
+        let state: [String: Any] = ["columns": grid.cols, "rows": grid.rows,
+                                    "viewport": viewport, "screen": screen]
+        guard let json = try? JSONSerialization.data(withJSONObject: state) else { exit(EX_DATAERR) }
+        FileHandle.standardOutput.write(json + [10])
+    }
+
+    private func type(_ keys: String, in terminal: TerminalSurfaceView) {
+        let codes: [Character: UInt16] = ["i": 34, "m": 46, "s": 1, "t": 17, "y": 16,
+                                          "p": 35, "r": 15, "o": 31, "f": 3,
+                                          "\u{1b}": 53, ":": 41, "q": 12, "!": 18, "\r": 36]
+        for key in keys {
+            let shift = key == ":" || key == "!"
+            for eventType in [NSEvent.EventType.keyDown, .keyUp] {
+                guard let code = codes[key],
+                      let event = NSEvent.keyEvent(with: eventType, location: .zero,
+                          modifierFlags: shift ? [.shift] : [], timestamp: ProcessInfo.processInfo.systemUptime,
+                          windowNumber: window.windowNumber, context: nil, characters: String(key),
+                          charactersIgnoringModifiers: String(key), isARepeat: false, keyCode: code)
+                else { exit(EX_DATAERR) }
+                if eventType == .keyDown { terminal.keyDown(with: event) }
+                else { terminal.keyUp(with: event) }
             }
         }
     }

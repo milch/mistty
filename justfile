@@ -173,6 +173,9 @@ bundle: build
     codesign -s - -f --entitlements Mistty-dev.entitlements "$APP"
     echo "Bundled: $APP"
 
+daemon-proof: bundle
+    bash Tests/Daemon/continuity.sh
+
 # Package as .app bundle (release)
 bundle-release: build-release
     #!/usr/bin/env bash
