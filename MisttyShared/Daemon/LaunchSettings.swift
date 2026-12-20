@@ -94,7 +94,8 @@ package struct LaunchConfig {
                 guard let i = line.firstIndex(of: "=") else { continue }
                 let key = line[..<i].trimmingCharacters(in: .whitespaces)
                 var value = line[line.index(after: i)...].trimmingCharacters(in: .whitespaces)
-                if value.count >= 2, value.first == "\"", value.last == "\"" {
+                if value.count >= 2, value.first == "\"", value.last == "\"",
+                   !value.dropFirst().dropLast().contains("\"") {
                     value.removeFirst()
                     value.removeLast()
                 }

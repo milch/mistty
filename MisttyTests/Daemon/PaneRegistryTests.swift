@@ -3,7 +3,16 @@ import MisttyShared
 import XCTest
 
 final class PaneRegistryTests: XCTestCase {
+    struct ShellLaunch: Decodable {
+        let argv: [String]
+        let inject: String?
+        let rcfile: String?
+        let env: String?
+        let xdg: String?
+    }
+
     struct Report: Decodable {
+        let shells: [String: ShellLaunch]
         let initialInputCount: Int
         let initialCells: [Int]
         let env: [String: String]
@@ -59,6 +68,35 @@ final class PaneRegistryTests: XCTestCase {
         XCTAssertTrue(try XCTUnwrap(login["PATH"]).hasPrefix(resources + "/shims/codex:"))
         XCTAssertNil(report.freshEnvironment["MISTTY_SHIM_PATH"])
         XCTAssertEqual(report.freshEnvironment["OVERRIDE"], "conf")
+    }
+
+    func testFlaggedShellIntegration() throws {
+        let report = try DaemonFixture.registryProbe()
+        let shells = report.shells
+        let scripts = report.root + "/Fixture.app/Contents/Resources/ghostty/shell-integration"
+        XCTAssertEqual(shells["login"]?.argv.last, "exec -l /opt/homebrew/bin/bash --posix -l")
+        XCTAssertEqual(shells["login"]?.inject, "1")
+        XCTAssertEqual(shells["login"]?.env, scripts + "/bash/ghostty.bash")
+        XCTAssertEqual(shells["bash"]?.argv.last, #"exec -l "/Applications/My Tools/bash" --posix -l -- -c 'a b'"#)
+        XCTAssertEqual(shells["bash"]?.inject, "1 --noprofile --norc")
+        XCTAssertEqual(shells["bash"]?.rcfile, "/a b/rc")
+        XCTAssertEqual(shells["quoted"]?.rcfile, "/a b/rc")
+        XCTAssertEqual(shells["quoted"]?.argv.last, #"exec -l "/Applications/My Tools/bash" --posix"#)
+        XCTAssertEqual(shells["init"]?.rcfile, "/my rc")
+        XCTAssertEqual(shells["init"]?.argv.last, "exec -l bash --posix -i")
+        XCTAssertEqual(shells["nu"]?.argv.last,
+                       #"exec -l nu --execute 'use ghostty *' --login --config "/a b/config.nu" - --command"#)
+        XCTAssertEqual(shells["direct"]?.argv, ["bash", "--posix", "-l", "--", "$HOME"])
+        XCTAssertEqual(shells["directNu"]?.argv, ["nu", "--execute", "use ghostty *", "--login"])
+        for key in ["posix", "command", "apple"] {
+            XCTAssertNil(try XCTUnwrap(shells[key]).inject)
+            XCTAssertNil(shells[key]?.env)
+        }
+        XCTAssertEqual(shells["command"]?.argv.last, "exec -l bash --norc -ic 'echo hi'")
+        for key in ["nuCommand", "nuLsp", "nuShort"] {
+            XCTAssertEqual(shells[key]?.xdg, scripts)
+            XCTAssertFalse(try XCTUnwrap(shells[key]?.argv.last).contains("--execute"))
+        }
     }
 
     func testWorkspaceJobs() throws {

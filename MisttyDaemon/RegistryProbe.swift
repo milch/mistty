@@ -18,7 +18,16 @@ struct RegistryProbe {
                     useLogin: login)
     }
 
+    private struct ShellLaunch: Encodable {
+        let argv: [String]
+        let inject: String?
+        let rcfile: String?
+        let env: String?
+        let xdg: String?
+    }
+
     private struct Report: Encodable {
+        let shells: [String: ShellLaunch]
         let initialInputCount: Int
         let initialCells: [Int]
         let env: [String: String]
@@ -95,7 +104,34 @@ struct RegistryProbe {
         try Data("env = OVERRIDE=conf\ncommand = direct:/bin/echo $HOME\n".utf8)
             .write(to: config.appendingPathComponent("ghostty.conf"))
         let refreshed = try production.prepare(request)
+        let bash = resources.appendingPathComponent("ghostty/shell-integration/bash")
+        try files.createDirectory(at: bash, withIntermediateDirectories: true)
+        try Data().write(to: bash.appendingPathComponent("ghostty.bash"))
+        let commands = [
+            "login": "/opt/homebrew/bin/bash -l",
+            "bash": #""/Applications/My Tools/bash" --noprofile --norc --rcfile "/a b/rc" -l -- -c 'a b'"#,
+            "quoted": #""/Applications/My Tools/bash" --rcfile "/a b/rc""#,
+            "init": #"bash --init-file '/my rc' -i"#,
+            "nu": #"nu --login --config "/a b/config.nu" - --command"#,
+            "direct": "direct:bash -l -- $HOME",
+            "directNu": "direct:nu --login",
+            "posix": "bash --posix",
+            "command": "bash --norc -ic 'echo hi'",
+            "apple": "/bin/bash -l",
+            "nuCommand": "nu --command exit",
+            "nuLsp": "nu --lsp",
+            "nuShort": "nu -ic exit",
+        ]
+        let shells = try commands.mapValues { command in
+            try Data("command = \(command)\n".utf8).write(to: config.appendingPathComponent("ghostty.conf"))
+            let launch = try production.prepare(request)
+            let env = launch.environment
+            return ShellLaunch(argv: Array(launch.argv.dropFirst(4)), inject: env["GHOSTTY_BASH_INJECT"],
+                               rcfile: env["GHOSTTY_BASH_RCFILE"], env: env["ENV"],
+                               xdg: env["GHOSTTY_SHELL_INTEGRATION_XDG_DIR"])
+        }
         return try JSONEncoder().encode(Report(
+            shells: shells,
             initialInputCount: text.components(separatedBy: "onceOK").count - 1,
             initialCells: [Int(cut.size.columns), Int(cut.size.rows)],
             env: settings.environment, pane: pane, exitsAfterDoubleClose: exits.withLock { $0 },

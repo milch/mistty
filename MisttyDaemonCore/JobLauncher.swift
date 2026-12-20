@@ -76,14 +76,14 @@ package struct JobLauncher: Sendable {
             command = String(command.dropFirst(direct ? 7 : 6)).trimmingCharacters(in: .whitespaces)
         }
         guard !command.isEmpty else { throw POSIXError(.EINVAL) }
-        let original = command
+        var integrated: [String]?
         if hasResources {
             env["GHOSTTY_RESOURCES_DIR"] = ghostty.path
             env["TERMINFO"] = resources.appendingPathComponent("terminfo").path
             env["XDG_DATA_DIRS"] = "/usr/local/share:/usr/share:" + resources.path
             env["MANPATH"] = ":" + resources.appendingPathComponent("man").path
-            integrate(config.shellIntegration, at: ghostty.appendingPathComponent("shell-integration"),
-                      command: &command, environment: &env)
+            integrated = integrate(config.shellIntegration, at: ghostty.appendingPathComponent("shell-integration"),
+                                   command: command, direct: direct, environment: &env)
         }
         env.merge(config.overrides) { _, override in override }
         let mistty = config.integrations.environment(pane: request.pane, socket: socket,
@@ -94,9 +94,10 @@ package struct JobLauncher: Sendable {
         if !login.isEmpty, FileManager.default.fileExists(atPath: home.appendingPathComponent(".hushlogin").path) {
             argv.insert("-q", at: 1)
         }
-        if direct && original == command {
-            argv += command.components(separatedBy: " ")
+        if direct {
+            argv += integrated ?? command.components(separatedBy: " ")
         } else {
+            if let integrated { command = integrated.joined(separator: " ") }
             argv += ["/bin/bash", "--noprofile", "--norc", "-c", "exec -l \(command)"]
         }
         let input = request.mode.initialInput(request.command) ?? ""
@@ -105,32 +106,92 @@ package struct JobLauncher: Sendable {
                               waitAfterCommand: request.waitAfterCommand || config.waitAfterCommand)
     }
 
-    private func integrate(_ setting: String, at directory: URL, command: inout String,
-                           environment env: inout [String: String]) {
-        guard let executable = command.split(whereSeparator: \.isWhitespace).first,
-              FileManager.default.fileExists(atPath: directory.path) else { return }
-        let detected = (String(executable) as NSString).lastPathComponent
+    private func integrate(_ setting: String, at directory: URL, command: String, direct: Bool,
+                           environment env: inout [String: String]) -> [String]? {
+        guard setting != "none", FileManager.default.fileExists(atPath: directory.path),
+              let arguments = ShellArgument.parse(command, direct: direct),
+              let executable = arguments.first else { return nil }
+        let detected = (executable.value as NSString).lastPathComponent
         let name = setting == "detect" ? detected : setting
-        let arguments = command.dropFirst(executable.count)
         switch name {
         case "zsh":
             env["ZDOTDIR"] = directory.appendingPathComponent("zsh").path
+            return nil
         case "fish", "elvish", "nu", "nushell":
             env["GHOSTTY_SHELL_INTEGRATION_XDG_DIR"] = directory.path
             env["XDG_DATA_DIRS"] = directory.path + ":" + (env["XDG_DATA_DIRS"] ?? "")
-            if name == "nu" || name == "nushell", arguments.isEmpty {
-                command += " --execute 'use ghostty *'"
+            guard name == "nu" || name == "nushell" else { return nil }
+            for argument in arguments.dropFirst() {
+                if argument.endsOptions { break }
+                if argument.hasCommandFlag || ["--command", "--lsp"].contains(argument.value) { return nil }
             }
+            let startup = direct ? "use ghostty *" : "'use ghostty *'"
+            return [executable.raw, "--execute", startup] + arguments.dropFirst().map(\.raw)
         case "bash":
             let script = directory.appendingPathComponent("bash/ghostty.bash").path
-            guard executable != "/bin/bash" || setting == "bash", arguments.isEmpty,
-                  FileManager.default.fileExists(atPath: script) else { return }
+            guard executable.value != "/bin/bash" || setting == "bash",
+                  FileManager.default.fileExists(atPath: script) else { return nil }
+            var result = [executable.raw, "--posix"]
+            var inject = ["1"]
+            var rcfile: String?
+            var rest = arguments.dropFirst()
+            while let argument = rest.popFirst() {
+                if argument.endsOptions {
+                    result.append(argument.raw)
+                    result += rest.map(\.raw)
+                    break
+                }
+                if argument.hasCommandFlag || argument.value == "--posix" { return nil }
+                switch argument.value {
+                case "--norc", "--noprofile": inject.append(argument.value)
+                case "--rcfile", "--init-file": rcfile = rest.popFirst()?.value
+                default: result.append(argument.raw)
+                }
+            }
             env["ENV"] = script
-            env["GHOSTTY_BASH_INJECT"] = "1"
+            env["GHOSTTY_BASH_INJECT"] = inject.joined(separator: " ")
+            env["GHOSTTY_BASH_RCFILE"] = rcfile
             env["HISTFILE"] = home.appendingPathComponent(".bash_history").path
             env["GHOSTTY_BASH_UNEXPORT_HISTFILE"] = "1"
-            command += " --posix"
-        default: break
+            return result
+        default: return nil
         }
+    }
+}
+
+private struct ShellArgument {
+    let raw: String
+    let value: String
+
+    var endsOptions: Bool { value == "-" || value == "--" }
+    var hasCommandFlag: Bool { value.hasPrefix("-") && !value.hasPrefix("--") && value.contains("c") }
+
+    static func parse(_ command: String, direct: Bool) -> [Self]? {
+        if direct { return command.components(separatedBy: " ").map { Self(raw: $0, value: $0) } }
+        var arguments: [Self] = []
+        var remaining = command[...]
+        while let start = remaining.firstIndex(where: { !$0.isWhitespace }) {
+            remaining = remaining[start...]
+            var quote: Character?
+            var value = ""
+            while let character = remaining.first {
+                if quote == nil, character.isWhitespace { break }
+                remaining.removeFirst()
+                if character == quote {
+                    quote = nil
+                } else if quote == nil, character == "'" || character == "\"" {
+                    quote = character
+                } else if character == "\\", quote != "'" {
+                    guard let escaped = remaining.popFirst() else { return nil }
+                    if quote == "\"", !"\"\\$\u{60}\n".contains(escaped) { value.append("\\") }
+                    if escaped != "\n" { value.append(escaped) }
+                } else {
+                    value.append(character)
+                }
+            }
+            guard quote == nil else { return nil }
+            arguments.append(Self(raw: String(command[start..<remaining.startIndex]), value: value))
+        }
+        return arguments
     }
 }
