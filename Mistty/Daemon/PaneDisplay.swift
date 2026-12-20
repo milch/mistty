@@ -34,7 +34,9 @@ final class PaneDisplay: RemoteSurfaceSink {
               try await client.flushReady()
               try Task.checkCancellation()
               try remote.confirmReady(frame.cursor)
-              pane.surfaceViewIfLoaded?.remotePaste = { [weak remote, cut = frame.cursor] data in
+              let view = pane.surfaceViewIfLoaded
+              view?.remotePaste = { [weak remote, weak view, cut = frame.cursor] data in
+                guard view?.acceptsKeyboardInput == true else { return }
                 remote?.paste(data, from: cut)
               }
             }
@@ -81,6 +83,7 @@ final class PaneDisplay: RemoteSurfaceSink {
   func mount() {
     guard let pending, let cursor else { return }
     self.pending = nil
+    pending.remoteStore = store
     pane.installRemote(pending, cursor: cursor)
     store?.scheduleAttentionReview()
   }

@@ -115,6 +115,27 @@ final class DaemonLaunchTests: XCTestCase {
         XCTAssertTrue(empty.windows.isEmpty)
     }
 
+    @MainActor
+    func testDisabledGUIAcquiresStaleSocketButRespectsLiveDaemon() async throws {
+        let paths = DaemonPaths(fixtureRoot: try fixture())
+        func publish() throws {
+            let owner = try SocketOwner.acquire(paths: paths)
+            let gui = try owner.listen(gui: true)
+            let cli = try owner.listen(gui: false)
+            try withExtendedLifetime((gui, cli)) {
+                XCTAssertNil(try MisttyMain.acquireDirectOwner(enabled: false, paths: paths))
+            }
+        }
+        try publish()
+        XCTAssertTrue(FileManager.default.fileExists(atPath: paths.gui))
+        XCTAssertNil(try MisttyMain.acquireDirectOwner(enabled: true, paths: paths))
+        XCTAssertTrue(FileManager.default.fileExists(atPath: paths.gui))
+        let direct = try XCTUnwrap(MisttyMain.acquireDirectOwner(enabled: false, paths: paths))
+        XCTAssertEqual(direct.paths.cli, paths.cli)
+        XCTAssertFalse(FileManager.default.fileExists(atPath: paths.gui))
+        XCTAssertFalse(FileManager.default.fileExists(atPath: paths.cli))
+    }
+
     func testDisabledModeAutoLaunchAfterStopButNotLoss() async throws {
         let root = try fixture()
         let paths = DaemonPaths(fixtureRoot: root)

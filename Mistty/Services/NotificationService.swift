@@ -100,13 +100,22 @@ final class NotificationService: NSObject, UNUserNotificationCenterDelegate {
     postBanner(title: title, body: body, paneIdentity: paneIdentity, threadID: threadID)
   }
 
+  static func daemonBanner(_ identity: PaneIdentity, in store: WindowsStore, viewed: MisttyPane?)
+    -> (title: String, body: String, target: PaneIdentity?, threadID: String)?
+  {
+    let tab = store.pane(byId: identity.id)
+    let popup = tab == nil ? store.popup(byPaneId: identity.id) : nil
+    guard let pane = tab?.pane ?? popup?.popup.pane, pane.identity == identity, pane !== viewed,
+          let session = tab?.session ?? popup?.session, let title = pane.attention.notificationTitle
+    else { return nil }
+    return (title, pane.attention.notificationBody ?? "", tab?.pane.identity, String(session.id))
+  }
+
   func presentDaemonBanner(_ identity: PaneIdentity) {
     guard MisttyConfig.current.notifications.enabled, let store = windowsStore,
-          let resolved = store.pane(byId: identity.id), resolved.pane.identity == identity,
-          store.viewedPaneID != identity.id, let title = resolved.pane.attention.notificationTitle else { return }
+          let banner = Self.daemonBanner(identity, in: store, viewed: store.reviewedTerminal) else { return }
     requestAuthorizationIfNeeded()
-    postBanner(title: title, body: resolved.pane.attention.notificationBody ?? "",
-               paneIdentity: identity, threadID: String(resolved.session.id))
+    postBanner(title: banner.title, body: banner.body, paneIdentity: banner.target, threadID: banner.threadID)
   }
 
   private func postBanner(title: String, body: String, paneIdentity: PaneIdentity?, threadID: String?) {

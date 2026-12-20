@@ -199,7 +199,11 @@ private let readClipboardCallback: ghostty_runtime_read_clipboard_cb = {
   guard let surface = view.surface, location != GHOSTTY_CLIPBOARD_PRIMARY else {
     return GHOSTTY_CLIPBOARD_READ_UNSUPPORTED
   }
-  if view.isRemoteSurface && !Thread.isMainThread { return GHOSTTY_CLIPBOARD_READ_UNSUPPORTED }
+  if view.isRemoteSurface {
+    guard Thread.isMainThread, MainActor.assumeIsolated({ view.acceptsKeyboardInput }) else {
+      return GHOSTTY_CLIPBOARD_READ_UNSUPPORTED
+    }
+  }
   guard
     let payload = GhosttyClipboard.payload(
       requested: GhosttyClipboard.strings(mimes, count: mimesLen),

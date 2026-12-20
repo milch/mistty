@@ -153,6 +153,7 @@ final class TerminalSurfaceView: NSView {
   nonisolated let isRemoteSurface: Bool
   private(set) var remote: NativeRemoteSurface?
   var remotePaste: ((Data) -> Void)?
+  weak var remoteStore: WindowsStore?
 
   init(disconnected identity: PaneIdentity) {
     isRemoteSurface = true
@@ -365,9 +366,21 @@ final class TerminalSurfaceView: NSView {
 
   // MARK: - Responder
 
-  override var acceptsFirstResponder: Bool { !isRemoteSurface || remote != nil }
+  override var acceptsFirstResponder: Bool {
+    guard isRemoteSurface else { return true }
+    guard remote != nil else { return false }
+    guard let pane else { return true }
+    guard let window, let remoteStore, remoteStore.replica?.isReady == true,
+          pane.surfaceViewIfLoaded === self else { return false }
+    return remoteStore.trackedNSWindows.first { $0.window === window }?.state?.terminalInputPane === pane
+  }
+
+  var acceptsKeyboardInput: Bool {
+    !isRemoteSurface || (acceptsFirstResponder && window?.firstResponder === self)
+  }
 
   override func becomeFirstResponder() -> Bool {
+    guard acceptsFirstResponder else { return false }
     if let surface { ghostty_surface_set_focus(surface, true) }
     NotificationCenter.default.post(name: AttentionFocus.terminalFocusChanged, object: self)
     return true
@@ -375,6 +388,7 @@ final class TerminalSurfaceView: NSView {
 
   override func resignFirstResponder() -> Bool {
     returnToPromptTask = nil
+    if isRemoteSurface { unmarkText() }
     if let surface { ghostty_surface_set_focus(surface, false) }
     NotificationCenter.default.post(name: AttentionFocus.terminalFocusChanged, object: self)
     return true
@@ -577,7 +591,7 @@ final class TerminalSurfaceView: NSView {
   ///     to `C-_` (terminals use this for vim/readline undo).
   override func performKeyEquivalent(with event: NSEvent) -> Bool {
     guard event.type == .keyDown else { return false }
-    guard window?.firstResponder === self else { return false }
+    guard acceptsKeyboardInput, window?.firstResponder === self else { return false }
 
     let equivalent: String
     switch event.charactersIgnoringModifiers {
@@ -634,6 +648,7 @@ final class TerminalSurfaceView: NSView {
   }
 
   @objc func paste(_ sender: Any?) {
+    guard acceptsKeyboardInput else { return }
     runBindingAction("paste_from_clipboard")
   }
 
@@ -643,7 +658,7 @@ final class TerminalSurfaceView: NSView {
 
   override func keyDown(with event: NSEvent) {
     returnToPromptTask = nil
-    guard surface != nil else { return }
+    guard acceptsKeyboardInput, surface != nil else { return }
     if isRemoteSurface, event.modifierFlags.intersection([.command, .control, .option, .shift]) == .command,
        event.charactersIgnoringModifiers == "c", copyRemoteSelection() { return }
 
@@ -699,7 +714,7 @@ final class TerminalSurfaceView: NSView {
     action: ghostty_input_action_e, event: NSEvent,
     translationMods: NSEvent.ModifierFlags?, text: String?, composing: Bool
   ) {
-    guard let surface else { return }
+    guard acceptsKeyboardInput, let surface else { return }
     var key = buildKeyEvent(action: action, event: event, translationMods: translationMods)
     key.composing = composing
     // Only forward printable text — control chars and PUA (function keys)
@@ -776,7 +791,7 @@ final class TerminalSurfaceView: NSView {
   }
 
   override func flagsChanged(with event: NSEvent) {
-    guard let surface else { return }
+    guard acceptsKeyboardInput, let surface else { return }
 
     let mod: UInt32
     switch event.keyCode {
@@ -924,6 +939,7 @@ final class TerminalSurfaceView: NSView {
 
 extension TerminalSurfaceView: @preconcurrency NSTextInputClient {
   func insertText(_ string: Any, replacementRange: NSRange) {
+    guard acceptsKeyboardInput else { return }
     let str: String
     if let s = string as? String {
       str = s
@@ -950,6 +966,7 @@ extension TerminalSurfaceView: @preconcurrency NSTextInputClient {
   }
 
   func setMarkedText(_ string: Any, selectedRange: NSRange, replacementRange: NSRange) {
+    guard acceptsKeyboardInput else { return }
     switch string {
     case let v as NSAttributedString:
       markedText = NSMutableAttributedString(attributedString: v)
@@ -1026,6 +1043,7 @@ extension TerminalSurfaceView {
   }
 
   override func performDragOperation(_ sender: NSDraggingInfo) -> Bool {
+    guard acceptsKeyboardInput else { return false }
     let pb = sender.draggingPasteboard
 
     // File URLs from Finder, mail, etc. POSIX-quote each path and join with
@@ -1052,7 +1070,11 @@ extension TerminalSurfaceView {
   }
 
   func sendText(_ str: String) {
-    guard let surface else { return }
+    guard acceptsKeyboardInput, let surface else { return }
+    if isRemoteSurface {
+      remotePaste?(Data(str.utf8))
+      return
+    }
     str.withCString { ptr in
       ghostty_surface_text(surface, ptr, UInt(str.utf8.count))
     }
@@ -1071,6 +1093,7 @@ extension TerminalSurfaceView {
 
 extension TerminalSurfaceView: NSMenuItemValidation {
   func validateMenuItem(_ menuItem: NSMenuItem) -> Bool {
+    if menuItem.action == #selector(paste(_:)) { return acceptsKeyboardInput }
     guard menuItem.action == #selector(copy(_:)) else { return true }
     guard let surface else { return false }
     return ghostty_surface_has_selection(surface)

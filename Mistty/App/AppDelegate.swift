@@ -152,6 +152,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
   #if DEBUG
     private var copied = false
+    private var popupInputBlocked = false
 
     private func driveFixture(_ action: String, coordinator: WindowCoordinator) {
       if action == "quit" { NSApp.terminate(nil); return }
@@ -178,6 +179,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
           "rendered": surface?.layer?.contents != nil,
           "markers": markers,
           "copied": copied,
+          "popupInputBlocked": popupInputBlocked,
           "columns": surface?.viewportGridSize()?.cols ?? 0,
           "font": MisttyConfig.current.fontSize ?? -1,
           "menus": items.map(\.title),
@@ -187,6 +189,27 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         ]
         if let data = try? JSONSerialization.data(withJSONObject: result) {
           FileHandle.standardOutput.write(data + Data("\n".utf8))
+        }
+      } else if action == "popup", let session, let active, let surface, let window,
+                window.firstResponder === surface, let grid = surface.viewportGridSize() {
+        active.copyModeState = CopyModeState(rows: grid.rows, cols: grid.cols)
+        coordinator.replica.enqueue(.openPopup(session: session.id, definition: .init(name: "cat", command: "/bin/cat"))) {
+          [weak self] result in
+          guard case .success = result, let popup = session.activePopup, popup.pane.remoteCursor == nil,
+                window.firstResponder !== surface, !surface.acceptsKeyboardInput, active.isCopyModeActive,
+                store.activeWindow?.copyModeInputPane == nil else { return }
+          let range = NSRange(location: NSNotFound, length: 0)
+          surface.setMarkedText("ignored", selectedRange: NSRange(), replacementRange: range)
+          surface.insertText("fixture-stale-ime\n", replacementRange: range)
+          TerminalSurfaceView.pasteboard.clearContents()
+          TerminalSurfaceView.pasteboard.setString("fixture-stale-paste\n", forType: .string)
+          surface.paste(nil)
+          if let event = NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: [],
+            timestamp: 0, windowNumber: window.windowNumber, context: nil, characters: "x",
+            charactersIgnoringModifiers: "x", isARepeat: false, keyCode: 7) {
+            surface.keyDown(with: event)
+            self?.popupInputBlocked = !surface.hasMarkedText()
+          }
         }
       } else if action == "key", let surface, let window, window.firstResponder === surface,
                 let key = NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: [],

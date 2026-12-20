@@ -19,6 +19,19 @@ enum MisttyMain {
     alert.runModal()
   }
 
+  static func acquireDirectOwner(enabled: Bool, paths: DaemonPaths) throws -> SocketOwner? {
+    guard !enabled else { return nil }
+    do {
+      return try SocketOwner.acquire(paths: paths)
+    } catch {
+      if (error as? POSIXError)?.code.rawValue == EWOULDBLOCK
+        || FileManager.default.fileExists(atPath: paths.gui) {
+        return nil
+      }
+      throw error
+    }
+  }
+
   static func main() {
     if CommandLine.arguments.contains("--daemon-proof") {
       #if DEBUG
@@ -38,18 +51,16 @@ enum MisttyMain {
         else { exit(EX_USAGE) }
       }
     #endif
-    if DaemonMode.enabled || FileManager.default.fileExists(atPath: DaemonPaths.server.gui) {
-      AppDelegate.runDaemon()
-      return
-    }
     do {
-      directOwner = try SocketOwner.acquire(paths: .server)
-    } catch {
-      if (error as? POSIXError)?.code.rawValue == EWOULDBLOCK
-        || FileManager.default.fileExists(atPath: DaemonPaths.server.gui) {
+      guard let owner = try acquireDirectOwner(enabled: DaemonMode.enabled, paths: .server) else {
         AppDelegate.runDaemon()
         return
       }
+      directOwner = owner
+    } catch {
+      #if DEBUG
+        if fixture { exit(EX_USAGE) }
+      #endif
       _ = NSApplication.shared
       reportListenerFailure(error)
       let existing = UnixSocket.connect(path: DaemonPaths.server.cli, nonBlocking: true)
@@ -58,6 +69,9 @@ enum MisttyMain {
         return
       }
     }
+    #if DEBUG
+      if fixture { exit(EX_USAGE) }
+    #endif
     MisttyApp.main()
   }
 }

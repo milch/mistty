@@ -92,6 +92,12 @@ final class WindowCoordinator: NSObject, NSWindowDelegate {
     reconciling = true
     defer { reconciling = false }
     store.project(state)
+    for tracked in store.trackedNSWindows {
+      if let window = tracked.window, let previous = window.firstResponder as? TerminalSurfaceView,
+         previous.pane !== tracked.state?.terminalInputPane {
+        window.makeFirstResponder(nil)
+      }
+    }
     let ids = Set(state.windows.map(\.id))
     for (id, window) in windows where !ids.contains(id) {
       window.close()

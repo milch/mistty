@@ -50,12 +50,11 @@ extension WindowsStore {
       selected: pane.id, responder: responder, target: attentionFocusAttempt?.paneID)
   }
 
-  private var reviewedTerminal: MisttyPane? {
+  var reviewedTerminal: MisttyPane? {
     guard attentionFocusAttempt == nil, let app = NSApp, app.isActive,
           let window = app.keyWindow, window.isKeyWindow, window.isVisible, !window.isMiniaturized,
-          let session = focusedWindow()?.activeSession,
-          let pane = session.activePopup?.pane ?? session.activeTab?.activePane,
-          session.activePopup != nil || viewedPaneID == pane.id,
+          let state = focusedWindow(), let pane = state.terminalInputPane,
+          state.activeSession?.activePopup != nil || viewedPaneID == pane.id,
           attentionPickerRestoringPaneID != pane.id,
           let surface = pane.surfaceViewIfLoaded, surface.window === window,
           window.firstResponder === surface, !surface.isHiddenOrHasHiddenAncestor else { return nil }

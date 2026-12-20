@@ -67,12 +67,11 @@ struct ContentView: View {
         guard windowsStore.isActiveTerminalWindow(state: state) else { return }
         windowsStore.scheduleAttentionReview()
       }
-      .onChange(of: state.activeSession?.activePopup?.pane.identity ?? state.activeSession?.activeTab?.activePane?.identity) { _, _ in
+      .onChange(of: state.terminalInputPane?.identity) { _, _ in
         guard windowsStore.replica != nil, !showingSessionManager, directoryPickerVM == nil,
               let window = windowsStore.trackedNSWindow(byId: state.id)?.window,
               !AttentionFocus.hasTextResponder(in: window) else { return }
-        let pane = state.activeSession?.activePopup?.pane ?? state.activeSession?.activeTab?.activePane
-        pane?.focusKeyboardInput()
+        state.terminalInputPane?.focusKeyboardInput()
       }
   }
 
@@ -710,7 +709,7 @@ struct ContentView: View {
   }
 
   private func handleCopyMode() {
-    guard let tab = state.activeSession?.activeTab else { return }
+    guard state.copyModeInputPane != nil, let tab = state.activeSession?.activeTab else { return }
     if tab.isCopyModeActive {
       exitCopyMode()
     } else {
@@ -719,6 +718,7 @@ struct ContentView: View {
   }
 
   private func handleYankHints(action: HintAction = .copy) {
+    guard state.copyModeInputPane != nil else { return }
     if state.activeSession?.activeTab?.copyModeState?.isHinting == true { return }
     guard let tab = state.activeSession?.activeTab else { return }
     if !tab.isCopyModeActive {
@@ -1224,8 +1224,7 @@ struct ContentView: View {
       // consumes keys when the focused pane is in copy mode. Other panes —
       // including ones with their own stored copy-mode state that the user
       // navigated away from — see keys pass through to the terminal.
-      guard let tab = self.state.activeSession?.activeTab,
-        let active = tab.activePane,
+      guard let active = state.copyModeInputPane,
         var copyState = active.copyModeState
       else { return event }
 

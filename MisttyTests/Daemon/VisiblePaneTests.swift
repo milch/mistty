@@ -112,6 +112,44 @@ final class VisiblePaneTests: HeadlessCLIFixture {
   }
 
   @MainActor
+  func testPopupOwnsInputBeforeItsSurfaceArrives() async throws {
+    let home = URL(filePath: "/private/tmp")
+    let model = WorkspaceModel(home: home)
+    try model.generated(.createWindow())
+    let replica = WorkspaceReplica()
+    let store = WindowsStore(replica: replica)
+    replica.onChange = { [weak store] in store?.project($0) }
+    try replica.attach(model.generated(.createSession(window: 1, name: "test", directory: home))) { _ in true }
+    let window = try XCTUnwrap(store.activeWindow)
+    let underlying = try XCTUnwrap(window.terminalInputPane)
+    underlying.copyModeState = CopyModeState(rows: 24, cols: 80)
+    XCTAssertTrue(window.copyModeInputPane === underlying)
+    try replica.apply(model.generated(.openPopup(session: 1, definition: .init(name: "cat", command: "/bin/cat"))))
+    let popup = try XCTUnwrap(window.activeSession?.activePopup)
+    XCTAssertTrue(window.terminalInputPane === popup.pane)
+    XCTAssertNil(popup.pane.surfaceViewIfLoaded)
+    XCTAssertNil(window.copyModeInputPane)
+    let view = underlying.surfaceView
+    view.setMarkedText("ignored", selectedRange: .init(), replacementRange: .init())
+    XCTAssertFalse(view.hasMarkedText())
+    var attention = PaneAttention()
+    attention.apply(.osc("status", "done"), viewed: false, sequence: 1)
+    let identity = popup.pane.identity
+    try replica.apply(model.update(identity, .attention(attention, nil)))
+    let banner = try XCTUnwrap(NotificationService.daemonBanner(identity, in: store, viewed: nil))
+    XCTAssertEqual(banner.title, "status")
+    XCTAssertEqual(banner.body, "done")
+    XCTAssertEqual(banner.threadID, "1")
+    XCTAssertNil(banner.target)
+    XCTAssertNil(NotificationService.daemonBanner(identity, in: store, viewed: popup.pane))
+    XCTAssertNil(NotificationService.daemonBanner(PaneIdentity(id: identity.id), in: store, viewed: nil))
+    try replica.apply(model.generated(.hidePopup(popup.id)))
+    XCTAssertTrue(window.terminalInputPane === underlying)
+    XCTAssertTrue(window.copyModeInputPane === underlying)
+    XCTAssertTrue(underlying.isCopyModeActive)
+  }
+
+  @MainActor
   func testHiddenPaneRejectsClipboardAndLatePrompt() async throws {
     let attachment = UUID()
     let pane = PaneIdentity(id: 1)

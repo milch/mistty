@@ -39,6 +39,15 @@ final class WindowState {
     if selected !== activeSession { activeSession = selected }
   }
 
+  var terminalInputPane: MisttyPane? {
+    activeSession?.activePopup?.pane ?? activeSession?.activeTab?.activePane
+  }
+
+  var copyModeInputPane: MisttyPane? {
+    guard store.replica == nil || activeSession?.activePopup == nil else { return nil }
+    return activeSession?.activeTab?.activePane
+  }
+
   func selectSession(_ session: MisttySession) {
     if let replica = store.replica { replica.enqueue(.selectSession(session.id)) }
     else { activeSession = session }

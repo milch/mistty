@@ -191,8 +191,9 @@ def native():
             wait_for(lambda: shown("fixture-ime") and shown("fixture-paste"), "IME and named-board paste")
             fixture.action("copy")
             wait_for(lambda: fixture.inspect()["copied"], "Copy action and selection validation")
+            before_resize = fixture.inspect()["columns"]
             fixture.action("resize")
-            wait_for(lambda: 0 < fixture.inspect()["columns"] < ready["columns"], "Display resize")
+            wait_for(lambda: 0 < fixture.inspect()["columns"] < before_resize, "Display resize")
 
             fixture.config.write_text("font_size=15\n[daemon]\nenabled=true\n")
             call("config", "reload")
@@ -207,10 +208,17 @@ def native():
             call("pane", "focus", "1")
             wait_for(lambda: shown("fixture-hidden"), "Hidden write on fresh snapshot")
             require(fixture.inspect()["mounted"] == [1], "Reveal original pane")
-            call("popup", "open", "--exec", "/bin/cat")
+            fixture.action("popup")
             wait_for(lambda: fixture.inspect()["mounted"] == [1, 3], "Popup mounted above terminal")
             popup = fixture.inspect()
             require(popup["selected"] == 3 and popup["responder"], "Popup receives focus")
+            require(popup["popupInputBlocked"], "Old responder released before snapshot")
+            call("pane", "run-command", "fixture-barrier", "--pane", "1")
+            wait_for(lambda: "fixture-barrier" in call("pane", "get-text", "--pane", "1"),
+                     "Background terminal response")
+            text = json.loads(call("pane", "get-text", "--pane", "1"))["text"]
+            require("fixture-stale" not in text and "fixture-barrier" in text.splitlines(),
+                    "No keyboard, paste or IME input reached underlying job")
             call("popup", "close", "1")
             wait_for(lambda: fixture.inspect()["mounted"] == [1] and fixture.inspect()["responder"],
                      "Popup dismissed")
