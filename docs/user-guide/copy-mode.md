@@ -52,6 +52,14 @@ Enter copy mode with `Cmd+Shift+C`. Press `g?` at any time for an in-app cheat s
 | `Ctrl-D` / `Ctrl-U` | Half page down / up |
 | `Ctrl-F` / `Ctrl-B` | Full page down / up |
 
+In Codex and Claude Code, use `Ctrl-U` and `Ctrl-D` to page through the conversation. At the top or bottom of the screen, `k` and `j` scroll one step further.
+
+When the app handles scrolling itself, it must accept mouse events. Use `gg` to jump to the oldest messages or `G` to return to the latest. Mistty pages until the screen stops changing or it reaches 256 pages. Press another key to interrupt the jump. For longer conversations, repeat the jump to continue.
+
+Bring the whole passage into view before starting a selection. In app-managed history, selection and search cover only the rows the app currently displays.
+
+After scrolling through earlier messages, press `Esc` in normal copy mode to leave and return to the prompt. Mistty scrolls back without sending `Esc` to the app. Typing, scrolling manually, or switching panes interrupts the return.
+
 To keep a few rows of context visible above and below the cursor as you move (like vim's `scrolloff`), set [`copy_mode.scrolloff`](configuration.md#copy-mode) in your config.
 
 ## Actions

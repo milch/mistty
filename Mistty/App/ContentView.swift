@@ -1095,6 +1095,7 @@ struct ContentView: View {
       tab.windowModeState = .inactive
       removeWindowModeMonitor()
     }
+    activePane.surfaceView.returnToPromptTask = nil
     activePane.copyModeState = copyModeController.makeInitialState(
       reader: activePane.surfaceView)
   }
@@ -1104,11 +1105,16 @@ struct ContentView: View {
     // copy mode is "active" right now). Other panes that have stored copy
     // mode state keep their scroll position until the user navigates back
     // to them and exits there too.
-    let active = state.activeSession?.activeTab?.activePane
-    if let active {
-      copyModeController.scrollToBottom(reader: active.surfaceView)
+    guard let active = state.activeSession?.activeTab?.activePane,
+      let copy = active.copyModeState else { return }
+    active.copyModeState = nil
+    let view = active.surfaceView
+    view.returnToPromptTask = copyModeController.scrollToBottom(reader: view, after: copy) {
+      [weak active, state, windowsStore] in
+      guard let active else { return false }
+      return state.activeSession?.activeTab?.activePane === active
+        && windowsStore.isActiveTerminalWindow(state: state)
     }
-    active?.copyModeState = nil
   }
 
   /// Tracks the physical shift key while hint mode is active so the toast
@@ -1199,10 +1205,14 @@ struct ContentView: View {
 
       switch self.copyModeController.handleKey(
         key: key, keyStr: keyStr, keyCode: event.keyCode,
-        modifiers: event.modifierFlags, state: &copyState,
+        modifiers: event.modifierFlags, isRepeat: event.isARepeat, state: &copyState,
         config: config, reader: active.surfaceView)
       {
       case .passThrough:
+        if let pending = copyState.pendingRedraw, pending.remainingJumpPages > 0 {
+          copyState.pendingRedraw?.remainingJumpPages = 0
+          active.copyModeState = copyState
+        }
         return event
       case .exit:
         self.exitCopyMode()
@@ -1210,6 +1220,33 @@ struct ContentView: View {
       case .consume:
         active.copyModeState = copyState
         return nil
+      case .awaitRedraw:
+        active.copyModeState = copyState
+        self.resumeCopyModeAfterRedraw(on: active, config: config)
+        return nil
+      }
+    }
+  }
+
+  private func resumeCopyModeAfterRedraw(on pane: MisttyPane, config: CopyModeController.Config) {
+    guard let pending = pane.copyModeState?.pendingRedraw else { return }
+    Task { @MainActor [weak pane] in
+      guard let pane, let view = pane.surfaceViewIfLoaded else { return }
+      await copyModeController.waitForRedraw(after: pending.before, reader: view)
+      guard var copy = pane.copyModeState, copy.pendingRedraw?.id == pending.id else { return }
+      if state.activeSession?.activeTab?.activePane !== pane
+        || !windowsStore.isActiveTerminalWindow(state: state)
+      {
+        copy.pendingRedraw?.keys.removeAll()
+        copy.pendingRedraw?.retryRows = nil
+        copy.pendingRedraw?.remainingJumpPages = 0
+      }
+      let result = copyModeController.finishRedraw(state: &copy, config: config, reader: view)
+      pane.copyModeState = copy
+      switch result {
+      case .awaitRedraw: resumeCopyModeAfterRedraw(on: pane, config: config)
+      case .exit: exitCopyMode()
+      case .consume, .passThrough: break
       }
     }
   }

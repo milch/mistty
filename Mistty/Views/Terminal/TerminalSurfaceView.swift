@@ -76,6 +76,26 @@ final class TerminalSurfaceView: NSView {
     _ = ghostty_surface_binding_action(surface, action, UInt(action.utf8.count))
   }
 
+  var canReportAgentScroll: Bool {
+    guard let surface, ghostty_surface_mouse_captured(surface) else { return false }
+    let pgid = foregroundPgid
+    guard pgid > 0 else { return false }
+    let agent: String?
+    if let current = pane?.agentLaunch, current.launch.isAlive,
+      getpgid(current.launch.pid) == pgid
+    {
+      agent = current.agent
+    } else {
+      agent = ForegroundProcessResolver.current(foregroundPgid: pgid)?.executable
+    }
+    return agent == "codex" || agent == "claude"
+  }
+
+  func reportAgentScroll(rows: Int) -> Bool {
+    guard let surface else { return false }
+    return ghostty_surface_report_scroll(surface, Int32(clamping: rows))
+  }
+
   /// Freeze the viewport at its current top row (transition .active → .pin)
   /// so streaming output can't scroll a copy-mode selection out from under
   /// the user. Mistty patch `0005-pin-viewport`.
@@ -87,6 +107,9 @@ final class TerminalSurfaceView: NSView {
 
   var onSelect: (() -> Void)?
   var scrollbarState = ScrollbarState()
+  var returnToPromptTask: Task<Void, Never>? {
+    willSet { returnToPromptTask?.cancel() }
+  }
 
   /// Whether this surface owns its tab's focus. Gates the first-responder
   /// grab in `viewDidMoveToWindow` so that re-mounting a multi-pane session
@@ -327,6 +350,7 @@ final class TerminalSurfaceView: NSView {
   /// the multi-MB-per-pane resources that drove the 9GB / 17-day
   /// scenario, even when the Swift object graph stays leaked. Idempotent.
   func tearDownSurface() {
+    returnToPromptTask = nil
     if let surface {
       ghostty_surface_free(surface)
       self.surface = nil
@@ -345,6 +369,7 @@ final class TerminalSurfaceView: NSView {
   }
 
   override func resignFirstResponder() -> Bool {
+    returnToPromptTask = nil
     if let surface { ghostty_surface_set_focus(surface, false) }
     NotificationCenter.default.post(name: AttentionFocus.terminalFocusChanged, object: self)
     return true
@@ -554,6 +579,7 @@ final class TerminalSurfaceView: NSView {
   }
 
   override func keyDown(with event: NSEvent) {
+    returnToPromptTask = nil
     guard surface != nil else { return }
 
     let action: ghostty_input_action_e =
@@ -759,6 +785,7 @@ final class TerminalSurfaceView: NSView {
   // MARK: - Mouse Input
 
   override func mouseDown(with event: NSEvent) {
+    returnToPromptTask = nil
     onSelect?()
     NotificationCenter.default.post(name: AttentionFocus.terminalFocusChanged, object: self)
     guard let surface else { return }
@@ -790,6 +817,7 @@ final class TerminalSurfaceView: NSView {
   }
 
   override func scrollWheel(with event: NSEvent) {
+    returnToPromptTask = nil
     guard let surface else { return }
 
     var x = event.scrollingDeltaX

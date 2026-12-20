@@ -27,6 +27,7 @@ final class CopyModeController {
   enum KeyResult {
     /// Consume the event and persist the mutated `state`.
     case consume
+    case awaitRedraw
     /// Let the event fall through to the terminal / other monitors.
     case passThrough
     /// Copy mode ended; the caller scrolls to bottom and clears state.
@@ -75,8 +76,26 @@ final class CopyModeController {
   }
 
   /// Scroll back to the live edge — used on copy-mode exit.
-  func scrollToBottom(reader: TerminalContentReading) {
+  func scrollToBottom(
+    reader: TerminalContentReading, after state: CopyModeState,
+    isFocused: @escaping @MainActor () -> Bool
+  ) -> Task<Void, Never>? {
     reader.runBindingAction("scroll_to_bottom")
+    guard state.lastAgentScroll != 0, isFocused() else { return nil }
+    return Task { @MainActor in
+      if let pending = state.pendingRedraw {
+        await waitForRedraw(after: pending.before, reader: reader)
+      }
+      var jump = CopyModeState(rows: state.rows, cols: state.cols)
+      var pages = Self.maxJumpPages
+      while pages > 0, !Task.isCancelled, isFocused(),
+        startAgentScroll(&jump, rows: state.rows, jumpPages: pages, reader: reader),
+        let pending = jump.pendingRedraw
+      {
+        await waitForRedraw(after: pending.before, reader: reader)
+        pages = pending.remainingJumpPages
+      }
+    }
   }
 
   // MARK: - Scrolling
@@ -262,11 +281,88 @@ final class CopyModeController {
 
   // MARK: - Keystroke dispatch
 
+  private static let maxJumpPages = 256
+
+  private func startAgentScroll(
+    _ state: inout CopyModeState, rows: Int, jumpPages: Int = 0,
+    reader: TerminalContentReading
+  ) -> Bool {
+    let sb = reader.scrollbarState
+    guard sb.total <= sb.len, !state.isSelecting, state.pendingContinuation == nil,
+      reader.canReportAgentScroll else { return false }
+    let before = reader.viewportText()
+    if let previous = state.pendingRedraw {
+      guard let before, let last = previous.before, before != last else { return false }
+    }
+    guard reader.reportAgentScroll(rows: rows) else { return false }
+    let reversed = rows.signum() == -state.lastAgentScroll.signum()
+    state.pendingRedraw = .init(
+      before: before, retryRows: reversed && abs(rows) == 1 ? rows : nil,
+      remainingJumpPages: max(0, jumpPages - 1))
+    state.lastAgentScroll = rows
+    return true
+  }
+
+  func waitForRedraw(after before: String?, reader: TerminalContentReading) async {
+    var previous: String?
+    for _ in 0..<6 {
+      try? await Task.sleep(for: .milliseconds(16))
+      guard !Task.isCancelled, let frame = reader.viewportText() else { return }
+      if frame != before, frame == previous { return }
+      previous = frame
+    }
+  }
+
+  func finishRedraw(
+    state: inout CopyModeState, config: Config, reader: TerminalContentReading
+  ) -> KeyResult {
+    guard let pending = state.pendingRedraw else { return .consume }
+    if pending.remainingJumpPages > 0, pending.keys.isEmpty, state.subMode == .normal,
+      startAgentScroll(
+        &state, rows: state.lastAgentScroll, jumpPages: pending.remainingJumpPages, reader: reader)
+    {
+      return .awaitRedraw
+    }
+    if let rows = pending.retryRows, let before = pending.before,
+      reader.canReportAgentScroll, reader.viewportText() == before, reader.reportAgentScroll(rows: rows)
+    {
+      state.pendingRedraw?.retryRows = nil
+      return .awaitRedraw
+    }
+    state.pendingRedraw = nil
+    state.scrollGeneration &+= 1
+    state.searchMatchesQuery = nil
+    state.searchMatches = []
+    state.searchMatchIndex = nil
+    state.searchMatchTotal = nil
+    if let desired = state.desiredCol {
+      state.cursorCol = min(desired, state.cols - 1)
+    }
+    state.clampCursorToLineContent { reader.readRow($0, pointTag: GHOSTTY_POINT_VIEWPORT) }
+    if let source = state.hint?.source {
+      populateHintMatches(&state, source: source, reader: reader)
+    }
+    for (index, input) in pending.keys.enumerated() {
+      let result = handleKey(
+        key: input.key, keyStr: String(input.key), keyCode: input.code, modifiers: input.modifiers,
+        state: &state, config: config, reader: reader)
+      switch result {
+      case .exit: return .exit
+      case .awaitRedraw:
+        state.pendingRedraw?.keys = Array(pending.keys.dropFirst(index + 1))
+        return .awaitRedraw
+      case .consume, .passThrough: break
+      }
+    }
+    return .consume
+  }
+
   /// Process one keystroke against the focused pane's copy-mode `state`.
   /// Mutates `state` in place and performs pasteboard / open side-effects.
   /// `key`/`keyStr` are extracted by the caller from the NSEvent.
   func handleKey(
     key: Character, keyStr: String, keyCode: UInt16, modifiers: NSEvent.ModifierFlags,
+    isRepeat: Bool = false,
     state: inout CopyModeState, config: Config, reader: TerminalContentReading
   ) -> KeyResult {
     // Pass through system shortcuts (Cmd+*) when not searching.
@@ -282,6 +378,17 @@ final class CopyModeController {
       ["h", "j", "k", "l"].contains(Character(keyStr.lowercased()))
     {
       return .passThrough
+    }
+
+    if let pending = state.pendingRedraw {
+      if keyCode == 53 {
+        state.pendingRedraw = nil
+      } else {
+        if !isRepeat || pending.keys.isEmpty {
+          state.pendingRedraw?.keys.append((key, keyCode, modifiers))
+        }
+        return .consume
+      }
     }
 
     let lineReader: (Int) -> String? = { reader.readRow($0, pointTag: GHOSTTY_POINT_VIEWPORT) }
@@ -321,22 +428,22 @@ final class CopyModeController {
         let reversed: SearchDirection = state.searchDirection == .forward ? .reverse : .forward
         runSearch(&state, direction: reversed, reader: reader)
       case .scroll(let deltaRows):
+        if startAgentScroll(&state, rows: deltaRows, reader: reader) { return .awaitRedraw }
         scrollViewport(&state, delta: deltaRows, reader: reader)
         if state.isHinting, let source = state.hint?.source {
           populateHintMatches(&state, source: source, reader: reader)
         }
-      case .scrollToTop:
-        let offset = Int(reader.scrollbarState.offset)
-        if offset > 0 {
-          scrollViewport(&state, delta: -offset, reader: reader)
+      case .scrollToTop, .scrollToBottom:
+        let toTop = action == .scrollToTop
+        if startAgentScroll(
+          &state, rows: toTop ? -state.rows : state.rows,
+          jumpPages: Self.maxJumpPages, reader: reader)
+        {
+          return .awaitRedraw
         }
-        if state.isHinting, let source = state.hint?.source {
-          populateHintMatches(&state, source: source, reader: reader)
-        }
-      case .scrollToBottom:
         let sb = reader.scrollbarState
         let maxOffset = sb.total > sb.len ? sb.total - sb.len : 0
-        let delta = Int(Int64(maxOffset) - Int64(sb.offset))
+        let delta = (toTop ? 0 : Int(maxOffset)) - Int(sb.offset)
         if delta != 0 {
           scrollViewport(&state, delta: delta, reader: reader)
         }

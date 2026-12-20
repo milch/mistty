@@ -28,8 +28,20 @@ protocol TerminalContentReading: AnyObject {
   /// Run a ghostty keybinding action by name.
   func runBindingAction(_ action: String)
 
+  var canReportAgentScroll: Bool { get }
+  func reportAgentScroll(rows: Int) -> Bool
+
   /// Freeze the viewport at the current top row.
   func pinViewport()
 }
 
 extension TerminalSurfaceView: TerminalContentReading {}
+
+extension TerminalContentReading {
+  func viewportText() -> String? {
+    guard let size = viewportGridSize(), size.rows > 0, size.cols > 0 else { return nil }
+    return readText(
+      startRow: 0, startCol: 0, endRow: size.rows - 1, endCol: size.cols - 1,
+      rectangle: false, pointTag: GHOSTTY_POINT_VIEWPORT)
+  }
+}

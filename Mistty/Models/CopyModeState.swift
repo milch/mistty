@@ -36,6 +36,15 @@ struct CopyModeState {
   /// because the struct value changes, even when cursorRow/cursorCol don't
   /// (e.g., j at bottom row scrolls viewport but cursor stays at row 23).
   var scrollGeneration: Int = 0
+  struct PendingRedraw {
+    let id = UUID()
+    let before: String?
+    var retryRows: Int?
+    var remainingJumpPages = 0
+    var keys: [(key: Character, code: UInt16, modifiers: NSEvent.ModifierFlags)] = []
+  }
+  var pendingRedraw: PendingRedraw?
+  var lastAgentScroll = 0
   /// Cached search-match positions in SCREEN coordinates, sorted by
   /// (row, col). Rebuilt by ContentView's `runSearch` when the query or
   /// the scrollback row count changes — n/N presses reuse the cache
@@ -526,7 +535,7 @@ struct CopyModeState {
   }
 
   /// Clamp cursorCol to the last non-whitespace character on the current line.
-  private mutating func clampCursorToLineContent(lineReader: (Int) -> String?) {
+  mutating func clampCursorToLineContent(lineReader: (Int) -> String?) {
     guard let line = lineReader(cursorRow) else { return }
     let lastContent = WordMotion.lastNonWhitespaceIndex(in: line)
     if lastContent >= 0 {
