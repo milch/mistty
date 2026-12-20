@@ -1,5 +1,5 @@
 import Darwin
-import MisttyShared
+@testable import MisttyShared
 import XCTest
 
 final class DaemonHandshakeTests: XCTestCase {
@@ -106,6 +106,23 @@ final class DaemonHandshakeTests: XCTestCase {
         }
         XCTAssertEqual(unlink(paths.cli), 0)
         let listener = try legacyListener(at: paths.cli)
+        try assertSaturatedListenerSurvives(listener, paths: paths)
+    }
+
+    func testLegacyListenerStartsDuringRegistration() throws {
+        let paths = DaemonPaths(fixtureRoot: try fixture())
+        var legacy: FileHandle?
+        do {
+            let owner = try SocketOwner.acquire(paths: paths)
+            XCTAssertThrowsError(try owner.listen(gui: false) {
+                _ = unlink(paths.cli)
+                legacy = try self.legacyListener(at: paths.cli)
+            })
+        }
+        try assertSaturatedListenerSurvives(XCTUnwrap(legacy), paths: paths)
+    }
+
+    private func assertSaturatedListenerSurvives(_ listener: FileHandle, paths: DaemonPaths) throws {
         var clients: [Int32] = []
         defer {
             for client in clients { close(client) }

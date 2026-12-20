@@ -92,8 +92,13 @@ public final class SocketOwner: Sendable {
     }
 
     public func listen(gui: Bool) throws -> Listener {
+        try listen(gui: gui, afterBind: {})
+    }
+
+    func listen(gui: Bool, afterBind: () throws -> Void) throws -> Listener {
         let path = gui ? paths.gui : paths.cli
-        guard var addr = UnixSocket.makeSockaddr(path: path) else { throw POSIXError(.ENAMETOOLONG) }
+        let staged = paths.directory + "/." + UUID().uuidString.prefix(12)
+        guard var addr = UnixSocket.makeSockaddr(path: staged) else { throw POSIXError(.ENAMETOOLONG) }
         let fd = socket(AF_UNIX, SOCK_STREAM, 0)
         guard fd >= 0 else { throw Self.failure }
         let handle = Listener(owner: self, fd: fd)
@@ -103,12 +108,18 @@ public final class SocketOwner: Sendable {
                 bind(fd, $0, socklen_t(MemoryLayout<sockaddr_un>.size))
             }
         }
-        guard bound == 0, chmod(path, 0o600) == 0, Darwin.listen(fd, 32) == 0 else {
-            throw Self.failure
+        guard bound == 0 else { throw Self.failure }
+        do {
+            guard chmod(staged, 0o600) == 0, Darwin.listen(fd, 32) == 0 else { throw Self.failure }
+            try afterBind()
+            var info = stat()
+            guard lstat(staged, &info) == 0 else { throw Self.failure }
+            try lock.write(contentsOf: identity(path, info) + [10])
+            guard renamex_np(staged, path, UInt32(RENAME_EXCL)) == 0 else { throw Self.failure }
+        } catch {
+            unlink(staged)
+            throw error
         }
-        var info = stat()
-        guard lstat(path, &info) == 0 else { throw Self.failure }
-        try lock.write(contentsOf: identity(path, info) + [10])
         return handle
     }
 }
