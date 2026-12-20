@@ -551,8 +551,27 @@ _private-ghostty-outputs:
 
 build-libghostty: build-daemon-libs
 
+kit_options := "-Dapp-runtime=none -Doptimize=ReleaseFast -Dxcframework-target=native -Demit-macos-app=false"
+vt_options := "-Demit-lib-vt=true -Demit-xcframework=true -Doptimize=ReleaseFast"
+native_stamp := "vendor/ghostty/zig-out/.mistty-build"
+
+_ghostty-build-inputs:
+    #!/usr/bin/env bash
+    set -euo pipefail
+    export LC_ALL=C
+    shopt -s nullglob
+    git -C vendor/ghostty rev-parse HEAD
+    for patch in patches/ghostty/*.patch; do shasum -a 256 "$patch"; done | shasum -a 256
+    echo "{{kit_options}}"
+    echo "{{vt_options}}"
+
 build-daemon-libs: _private-ghostty-outputs patch-ghostty
-    nix develop --command bash -ec 'cd vendor/ghostty && zig build -Dapp-runtime=none -Doptimize=ReleaseFast -Dxcframework-target=native -Demit-macos-app=false && zig build -Demit-lib-vt=true -Demit-xcframework=true -Doptimize=ReleaseFast'
+    #!/usr/bin/env bash
+    set -euo pipefail
+    inputs=$(just _ghostty-build-inputs)
+    rm -f "{{native_stamp}}"
+    nix develop --command bash -ec 'cd vendor/ghostty && zig build {{kit_options}} && zig build {{vt_options}}'
+    printf '%s\n' "$inputs" > "{{native_stamp}}"
 
 # Enter the nix dev shell
 dev:
@@ -573,11 +592,14 @@ setup-worktree:
     fi
     git submodule update --init vendor/ghostty
     just _private-ghostty-outputs
+    inputs=$(just _ghostty-build-inputs)
     vt=vendor/ghostty/zig-out/lib/ghostty-vt.xcframework/macos-arm64_x86_64
     if [[ ! -f vendor/ghostty/macos/GhosttyKit.xcframework/Info.plist ||
           ! -d vendor/ghostty/zig-out/share/ghostty ||
           ! -d vendor/ghostty/zig-out/share/terminfo ||
-          ! -f "$vt/Headers/module.modulemap" || ! -f "$vt/libghostty-vt.a" ]]; then
+          ! -f "$vt/Headers/module.modulemap" || ! -f "$vt/libghostty-vt.a" ||
+          ! -f "{{native_stamp}}" || -L "{{native_stamp}}" ||
+          "$(cat "{{native_stamp}}")" != "$inputs" ]]; then
       just build-daemon-libs
     fi
 

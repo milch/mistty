@@ -10,4 +10,5 @@ testPrivateBuild() {
 }
 
 testPrivateBuild
+bash Tests/Daemon/build-cache.sh
 echo PASS
