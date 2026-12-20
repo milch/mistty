@@ -146,6 +146,37 @@ final class TerminalSurfaceView: NSView {
   /// since `deinit` (and its `removeObserver`) never run.
   private var screenChangeObserver: NSObjectProtocol?
 
+  private(set) var remote: NativeRemoteSurface?
+
+  init?(
+    remoteApp: ghostty_app_t, frame: NSRect, scale: CGFloat, snapshot: SnapshotCut,
+    write: @escaping @MainActor (Data) -> Void, geometry: @escaping @MainActor (GridSize) -> Void
+  ) {
+    configuredPaddingX = Self.ghosttyDefaultPadding
+    configuredPaddingY = Self.ghosttyDefaultPadding
+    configuredPaddingBalance = false
+    super.init(frame: frame)
+    wantsLayer = true
+    var config = ghostty_surface_config_new()
+    let context = Unmanaged.passUnretained(self).toOpaque()
+    config.platform_tag = GHOSTTY_PLATFORM_MACOS
+    config.platform = ghostty_platform_u(macos: .init(nsview: context))
+    config.userdata = context
+    config.scale_factor = Double(scale)
+    config.context = GHOSTTY_SURFACE_CONTEXT_WINDOW
+    guard let native = NativeRemoteSurface(
+      app: remoteApp, config: config, snapshot: snapshot.bytes, write: write,
+      geometry: { proposal in
+        geometry(GridSize(columns: proposal.columns, rows: proposal.rows,
+                          pixelWidth: proposal.width_px, pixelHeight: proposal.height_px))
+      }
+    ) else { return nil }
+    remote = native
+    surface = native.surface
+    let grid = ghostty_surface_size(native.surface)
+    guard grid.columns == snapshot.size.columns, grid.rows == snapshot.size.rows else { return nil }
+  }
+
   init(
     frame: NSRect,
     paneIdentity: PaneIdentity,
@@ -342,7 +373,17 @@ final class TerminalSurfaceView: NSView {
     if let screenChangeObserver {
       NotificationCenter.default.removeObserver(screenChangeObserver)
     }
-    if let surface { ghostty_surface_free(surface) }
+    releaseSurface()
+  }
+
+  private func releaseSurface() {
+    guard let surface else { return }
+    self.surface = nil
+    if remote != nil {
+      remote = nil
+    } else {
+      ghostty_surface_free(surface)
+    }
   }
 
   /// Release the heavy libghostty surface (renderer + io threads +
@@ -355,10 +396,7 @@ final class TerminalSurfaceView: NSView {
   /// scenario, even when the Swift object graph stays leaked. Idempotent.
   func tearDownSurface() {
     returnToPromptTask = nil
-    if let surface {
-      ghostty_surface_free(surface)
-      self.surface = nil
-    }
+    releaseSurface()
     removeFromSuperview()
   }
 
@@ -471,7 +509,7 @@ final class TerminalSurfaceView: NSView {
     // Calling this from `init` deadlocks unit tests by waking AppKit's
     // global pasteboard / drag machinery before the test runloop is ready;
     // doing it here defers it until the surface is actually live.
-    registerForDraggedTypes(Self.acceptedDragTypes)
+    if remote == nil { registerForDraggedTypes(Self.acceptedDragTypes) }
   }
 
   /// Propagate system light/dark switches to libghostty. The app-level
@@ -516,6 +554,7 @@ final class TerminalSurfaceView: NSView {
     let h = UInt32(bounds.height * scale)
     ghostty_surface_set_size(surface, w, h)
     ghostty_surface_set_content_scale(surface, Double(scale), Double(scale))
+    guard remote == nil else { return }
     DebugLog.shared.log(
       "scale",
       "viewDidChangeBackingProperties: scale=\(scale) size=\(w)x\(h)px bounds=\(bounds.size)"
@@ -828,7 +867,7 @@ final class TerminalSurfaceView: NSView {
     var y = event.scrollingDeltaY
     let precision = event.hasPreciseScrollingDeltas
     if precision {
-      let mult = MisttyConfig.current.scrollMultiplier
+      let mult = remote == nil ? MisttyConfig.current.scrollMultiplier : 1
       x *= mult
       y *= mult
     }

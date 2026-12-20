@@ -36,13 +36,13 @@ struct SurfaceProbe {
         options.scale_factor = 1
         var writes = [Data]()
         var requests = [ghostty_surface_size_s]()
-        func makeSurface(_ bytes: Data) -> RemoteSurface? {
+        func makeSurface(_ bytes: Data) -> NativeRemoteSurface? {
             "/usr/bin/touch '\(CommandLine.arguments[1])'".withCString { command in
                 "forbidden".withCString { initial in
                     var options = options
                     options.command = command
                     options.initial_input = initial
-                    return RemoteSurface(app: app, config: options, snapshot: bytes,
+                    return NativeRemoteSurface(app: app, config: options, snapshot: bytes,
                                          write: { writes.append($0) }, geometry: { requests.append($0) })
                 }
             }
@@ -60,7 +60,7 @@ struct SurfaceProbe {
         }
         do {
             var received = Data()
-            let remote = RemoteSurface(app: app, config: options, snapshot: snapshot,
+            let remote = NativeRemoteSurface(app: app, config: options, snapshot: snapshot,
                                        write: { received.append($0) }, geometry: { _ in })!
             precondition(remote.feed(suffix))
             precondition(remote.feed(Data("\u{1b}[?2004h\u{1b}[?1000h\u{1b}[?1006h".utf8)))
@@ -73,7 +73,7 @@ struct SurfaceProbe {
             _ = ghostty_surface_mouse_button(remote.surface, GHOSTTY_MOUSE_RELEASE, GHOSTTY_MOUSE_LEFT, GHOSTTY_MODS_NONE)
             precondition(received.starts(with: "\u{1b}[<0;".utf8) && received.last == Character("m").asciiValue)
         }
-        weak var released: RemoteSurface?
+        weak var released: NativeRemoteSurface?
         do {
             let remote = makeSurface(snapshot)!
             released = remote

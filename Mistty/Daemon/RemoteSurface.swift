@@ -1,67 +1,130 @@
 import Foundation
-import GhosttyKit
+import MisttyShared
+
+@MainActor
+protocol RemoteSurfaceSink: AnyObject {
+    func restore(_ snapshot: SnapshotCut, write: @escaping @MainActor (Data) -> Void,
+                 geometry: @escaping @MainActor (GridSize) -> Void) -> Bool
+    func mount()
+    func discard()
+    func apply(_ frame: PaneFrame) -> Bool
+}
+
+extension GridSize {
+    var validForRemoteSurface: Bool {
+        columns > 0 && rows > 0 && Int(columns) * Int(rows) <= 1_048_576 &&
+            pixelWidth <= UInt16.max && pixelHeight <= UInt16.max
+    }
+}
 
 @MainActor
 final class RemoteSurface {
-    private final class Callbacks {
-        let write: @MainActor (Data) -> Void
-        let geometry: @MainActor (ghostty_surface_size_s) -> Void
-
-        init(write: @escaping @MainActor (Data) -> Void,
-             geometry: @escaping @MainActor (ghostty_surface_size_s) -> Void) {
-            self.write = write
-            self.geometry = geometry
-        }
+    enum Failure: Error {
+        case invalidStream, jobChanged, disconnected, resync(PaneFrame.Reason)
     }
 
-    let surface: ghostty_surface_t
-    private let callbacks: Callbacks
+    private enum Phase {
+        case disconnected, header, chunks(GridSize, UInt64, Int), acknowledging, live
+    }
 
-    init?(app: ghostty_app_t, config: ghostty_surface_config_s, snapshot: Data,
-          write: @escaping @MainActor (Data) -> Void,
-          geometry: @escaping @MainActor (ghostty_surface_size_s) -> Void) {
-        let callbacks = Callbacks(write: write, geometry: geometry)
-        var table = ghostty_remote_callbacks_s(
-            context: Unmanaged.passUnretained(callbacks).toOpaque(),
-            write: { context, bytes, count in
-                guard let context, let bytes else { return }
-                let callbacks = Unmanaged<Callbacks>.fromOpaque(context).takeUnretainedValue()
-                let copied = Data(bytes: bytes, count: count)
-                MainActor.assumeIsolated { callbacks.write(copied) }
-            },
-            geometry: { context, proposal in
-                guard let context else { return }
-                let callbacks = Unmanaged<Callbacks>.fromOpaque(context).takeUnretainedValue()
-                MainActor.assumeIsolated { callbacks.geometry(proposal) }
+    private let sink: RemoteSurfaceSink
+    private var phase = Phase.disconnected
+    private var cut: PaneCursor?
+    private var lastSequence: UInt64 = 0
+    private var bytes = Data()
+    private var send: ((PaneFrame) -> Bool)?
+    private var attachment: UUID?
+
+    init(sink: RemoteSurfaceSink) { self.sink = sink }
+
+    func begin(_ cursor: PaneCursor, attachment: UUID, send: @escaping (PaneFrame) -> Bool) throws {
+        guard case .disconnected = phase else { throw Failure.invalidStream }
+        if let cut {
+            guard cut.epoch == cursor.epoch, cut.pane == cursor.pane else { throw Failure.jobChanged }
+            guard cut.generation != cursor.generation, cursor.sequence >= lastSequence else {
+                throw Failure.invalidStream
             }
-        )
-        var config = config
-        guard let surface = snapshot.withUnsafeBytes({ raw in
-            ghostty_surface_new_remote(app, &config, raw.bindMemory(to: UInt8.self).baseAddress,
-                                       raw.count, &table)
-        }) else { return nil }
-        self.callbacks = callbacks
-        self.surface = surface
+        }
+        self.cut = cursor
+        lastSequence = cursor.sequence
+        self.attachment = attachment
+        self.send = send
+        phase = .header
     }
 
-    isolated deinit {
-        withExtendedLifetime(callbacks) { ghostty_surface_free(surface) }
+    func disconnect() {
+        phase = .disconnected
+        send = nil
+        attachment = nil
+        bytes = Data()
+        sink.discard()
     }
 
-    func feed(_ bytes: Data) -> Bool {
-        bytes.withUnsafeBytes { raw in
-            ghostty_surface_remote_feed(surface, raw.bindMemory(to: UInt8.self).baseAddress, raw.count)
+    func accept(_ frame: PaneFrame) throws {
+        do {
+            try advance(frame)
+        } catch {
+            disconnect()
+            throw error
         }
     }
 
-    func resize(columns: UInt16, rows: UInt16, pixelWidth: UInt32, pixelHeight: UInt32) -> Bool {
-        guard columns > 0, rows > 0, Int(columns) * Int(rows) <= 1_048_576,
-              pixelWidth <= UInt16.max, pixelHeight <= UInt16.max else { return false }
-        var size = ghostty_surface_size_s()
-        size.columns = columns
-        size.rows = rows
-        size.width_px = pixelWidth
-        size.height_px = pixelHeight
-        return ghostty_surface_remote_resize(surface, size)
+    private func advance(_ frame: PaneFrame) throws {
+        guard let cut, let attachment, let send else { throw Failure.disconnected }
+        if case .resync(let reason) = frame.kind, frame.cursor == cut { throw Failure.resync(reason) }
+        if case .live = phase {
+            guard lastSequence < .max, frame.cursor == cut.at(lastSequence + 1) else {
+                throw Failure.invalidStream
+            }
+            switch frame.kind {
+            case .policy: break
+            case .geometry(let size):
+                guard size.validForRemoteSurface, sink.apply(frame) else { throw Failure.invalidStream }
+            case .output:
+                guard !frame.bytes.isEmpty, sink.apply(frame) else { throw Failure.invalidStream }
+            default: throw Failure.invalidStream
+            }
+            lastSequence = frame.cursor.sequence
+            return
+        }
+        guard frame.cursor == cut else { throw Failure.invalidStream }
+        switch (phase, frame.kind) {
+        case (.header, .snapshotHeader(let size, let revision, let count)):
+            guard size.validForRemoteSurface, (1...PaneFrame.maxSnapshot).contains(count) else {
+                throw Failure.invalidStream
+            }
+            phase = .chunks(size, revision, count)
+
+        case (.chunks(_, _, let count), .snapshotChunk(let offset)):
+            guard offset == bytes.count, (1...PaneFrame.maxChunk).contains(frame.bytes.count),
+                  frame.bytes.count <= count - offset else { throw Failure.invalidStream }
+            bytes.append(frame.bytes)
+
+        case (.chunks(let size, let revision, let count), .snapshotEnd(let token)):
+            guard bytes.count == count else { throw Failure.invalidStream }
+            let snapshot = SnapshotCut(cursor: cut, size: size, configRevision: revision, bytes: bytes)
+            bytes = Data()
+            guard sink.restore(snapshot, write: { [weak self] data in
+                guard let self, case .live = self.phase, self.attachment == attachment,
+                      self.cut == cut, !data.isEmpty else { return }
+                _ = send(PaneFrame(cursor: cut, kind: .input(attachment: attachment), bytes: data))
+            }, geometry: { [weak self] size in
+                guard let self, case .live = self.phase, self.attachment == attachment,
+                      self.cut == cut, size.validForRemoteSurface else { return }
+                _ = send(PaneFrame(cursor: cut, kind: .resize(attachment: attachment, size: size)))
+            }) else { throw Failure.invalidStream }
+            guard send(PaneFrame(cursor: cut, kind: .ready(attachment: attachment, token: token))) else {
+                throw Failure.disconnected
+            }
+            phase = .acknowledging
+
+        default: throw Failure.invalidStream
+        }
+    }
+
+    func confirmReady(_ cursor: PaneCursor) throws {
+        guard case .acknowledging = phase, cursor == cut else { throw Failure.invalidStream }
+        phase = .live
+        sink.mount()
     }
 }

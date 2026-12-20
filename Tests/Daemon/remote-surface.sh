@@ -10,7 +10,7 @@ for symbol in ghostty_surface_new_remote ghostty_surface_remote_feed ghostty_sur
 done
 swift build --product misttyd
 swiftc -swift-version 6 -I "$kit/Headers" -framework Carbon -lc++ "$lib" \
-  Mistty/Daemon/RemoteSurface.swift Tests/Daemon/SurfaceProbe.swift -o "$tmp/probe"
+  Mistty/Daemon/NativeRemoteSurface.swift Tests/Daemon/SurfaceProbe.swift -o "$tmp/probe"
 testRemoteSurface() {
   local spawn_count user_writes automatic_replies geometry_requests
   local chunks

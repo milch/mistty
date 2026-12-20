@@ -5,6 +5,21 @@ import MisttyShared
 import SwiftUI
 
 @main
+@MainActor
+enum MisttyMain {
+  static func main() {
+    if CommandLine.arguments.contains("--daemon-proof") {
+      #if DEBUG
+        ProofWindow.run()
+        return
+      #else
+        exit(EX_USAGE)
+      #endif
+    }
+    MisttyApp.main()
+  }
+}
+
 struct MisttyApp: App {
   @NSApplicationDelegateAdaptor(AppDelegate.self) var appDelegate
   @State private var windowsStore: WindowsStore
