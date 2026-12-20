@@ -88,27 +88,33 @@ package struct DaemonLauncher: Sendable {
     }
 
     package func connectOrStart(_ intent: StartIntent) async throws -> Welcome {
-        if let welcome = try connect() { return welcome }
-        let existing = UnixSocket.connect(path: paths.cli, nonBlocking: true)
-        if existing >= 0 {
-            close(existing)
-            guard let welcome = try connect() else { throw Startup.direct }
-            return welcome
-        }
-        guard errno == ENOENT || errno == ECONNREFUSED else { throw POSIXError(.init(rawValue: errno) ?? .EIO) }
-        guard fixtureRoot != nil || (DaemonMode.bundle != nil && paths.cli == MisttyIPC.serverSocketPath) else {
-            throw Startup.wrongVariant
-        }
-        do { try spawn(intent) }
-        catch Startup.racing {
-            for _ in 0..<100 {
-                try await Task.sleep(for: .milliseconds(50))
+        let deadline = DispatchTime.now() + 5
+        var delay = 50
+        while true {
+            try Task.checkCancellation()
+            do {
                 if let welcome = try connect() { return welcome }
+                let existing = UnixSocket.connect(path: paths.cli, nonBlocking: true)
+                if existing >= 0 {
+                    close(existing)
+                    guard let welcome = try connect() else { throw Startup.direct }
+                    return welcome
+                }
+                guard errno == ENOENT || errno == ECONNREFUSED else { throw POSIXError(.init(rawValue: errno) ?? .EIO) }
+                guard fixtureRoot != nil || (DaemonMode.bundle != nil && paths.cli == MisttyIPC.serverSocketPath) else {
+                    throw Startup.wrongVariant
+                }
+                try spawn(intent)
+                guard let welcome = try connect() else { throw Startup.unavailable }
+                return welcome
+            } catch Handshake.Failure.retiring {
+                guard DispatchTime.now() < deadline else { throw Handshake.Failure.retiring }
+            } catch Startup.racing {
+                guard DispatchTime.now() < deadline else { throw Startup.racing }
             }
-            throw Startup.racing
+            try await Task.sleep(for: .milliseconds(delay))
+            delay = min(delay * 2, 500)
         }
-        guard let welcome = try connect() else { throw Startup.unavailable }
-        return welcome
     }
 
     package func connect() throws -> Welcome? {

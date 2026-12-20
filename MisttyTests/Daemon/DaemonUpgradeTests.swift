@@ -15,8 +15,14 @@ final class DaemonUpgradeTests: XCTestCase {
     private func start(_ paths: DaemonPaths) throws -> DaemonLauncher {
         let server = try DaemonFixture.server(root: paths.directory)
         addTeardownBlock {
-            if server.isRunning { server.terminate() }
-            server.waitUntilExit()
+            let pid = server.processIdentifier
+            guard server.isRunning, kill(pid, 0) == 0 else { return }
+            server.terminate()
+            let deadline = DispatchTime.now() + 3
+            while server.isRunning && kill(pid, 0) == 0 {
+                guard DispatchTime.now() < deadline else { throw DaemonFixture.Failure.timeout }
+                usleep(10_000)
+            }
         }
         let launcher = DaemonLauncher(fixtureRoot: paths.directory, helper: try XCTUnwrap(server.executableURL))
         let deadline = DispatchTime.now() + 5
@@ -76,6 +82,64 @@ final class DaemonUpgradeTests: XCTestCase {
         Thread.sleep(forTimeInterval: 1.5)
         XCTAssertEqual(try launcher.status().pid, original.pid)
         try launcher.stop(launcher.status())
+    }
+
+    func testStartDuringReservationAndAfterWithdrawal() async throws {
+        let paths = try fixture()
+        let launcher = try start(paths)
+        let helper = Bundle(for: DaemonFixture.self).bundleURL.deletingLastPathComponent().appendingPathComponent("misttyd")
+        let gui = DaemonLauncher(fixtureRoot: paths.directory, helper: helper, role: .gui)
+        let first = try XCTUnwrap(launcher.negotiate(Hello(role: .gui, build: "2.0.0"))?.welcome)
+        let reserved = paths.directory + "/reserved"
+        let withdrawn = paths.directory + "/withdrawn"
+        for path in [reserved, withdrawn] {
+            try Data().write(to: URL(filePath: path + ".pause"))
+        }
+        try XCTUnwrap(launcher.takeConnection()).close()
+        func waitForPhase(_ path: String) async throws {
+            let deadline = DispatchTime.now() + 4
+            while !FileManager.default.fileExists(atPath: path) {
+                guard DispatchTime.now() < deadline else { throw DaemonFixture.Failure.timeout }
+                try await Task.sleep(for: .milliseconds(10))
+            }
+        }
+        try await waitForPhase(reserved)
+        XCTAssertThrowsError(try gui.connect()) { error in
+            XCTAssertEqual(error as? Handshake.Failure, .retiring)
+        }
+        XCTAssertThrowsError(try gui.negotiate(Hello(role: .gui, codec: "untested"))) { error in
+            XCTAssertTrue(error is Handshake.Incompatibility)
+        }
+        let queued = UnixSocket.connect(path: paths.gui)
+        guard queued >= 0 else { throw POSIXError(.ECONNREFUSED) }
+        defer { close(queued) }
+        async let duringReservation = gui.connectOrStart(.GUI)
+        try await Task.sleep(for: .milliseconds(250))
+        XCTAssertEqual(unlink(reserved), 0)
+        let deadline = DispatchTime.now() + 1
+        while FileManager.default.fileExists(atPath: paths.gui) {
+            guard DispatchTime.now() < deadline else { throw DaemonFixture.Failure.timeout }
+            try await Task.sleep(for: .milliseconds(10))
+        }
+        XCTAssertTrue(UnixSocket.sendFrame(fd: queued, payload: try JSONEncoder().encode(Hello(role: .gui))))
+        let bytes = try XCTUnwrap(UnixSocket.receiveFrame(fd: queued, maxSize: Handshake.maxSize, deadline: .now() + 2))
+        XCTAssertEqual(try JSONDecoder().decode(Handshake.Reply.self, from: bytes).error, .retiring)
+        try await waitForPhase(withdrawn)
+        XCTAssertFalse(FileManager.default.fileExists(atPath: paths.gui))
+        XCTAssertFalse(FileManager.default.fileExists(atPath: paths.cli))
+        async let afterWithdrawal = launcher.connectOrStart(.CLI)
+        try await Task.sleep(for: .milliseconds(400))
+        XCTAssertThrowsError(try SocketOwner.reserve(paths: paths))
+        XCTAssertEqual(unlink(withdrawn), 0)
+        defer {
+            try? gui.takeConnection()?.close()
+            if let status = try? launcher.status() { try? launcher.stop(status) }
+        }
+        let (guiWelcome, cliWelcome) = try await (duringReservation, afterWithdrawal)
+        XCTAssertNotNil(guiWelcome.attachment)
+        XCTAssertNotEqual(guiWelcome.epoch, first.epoch)
+        XCTAssertEqual(guiWelcome.epoch, cliWelcome.epoch)
+        XCTAssertEqual(try launcher.status().panes, 0)
     }
 
     func testReadmissionAfterFailedIdleCommit() throws {

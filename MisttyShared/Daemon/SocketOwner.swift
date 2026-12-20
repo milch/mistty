@@ -93,7 +93,8 @@ public final class SocketOwner: Sendable {
         for attempt in 0..<3 {
             if attempt > 0 { usleep(10_000) }
             let complete = published.withLock { records in
-                for (path, record) in records {
+                for path in [paths.cli, paths.gui] {
+                    guard let record = records[path] else { continue }
                     var info = stat()
                     if lstat(path, &info) != 0 {
                         if errno == ENOENT { records[path] = nil }

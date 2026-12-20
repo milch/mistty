@@ -50,11 +50,12 @@ public struct Welcome: Codable, Sendable {
 
 public final class Handshake: Sendable {
     public enum Failure: String, Codable, LocalizedError {
-        case busy, incompatible, changed, shutdownFailed, withdrawalFailed
+        case busy, incompatible, changed, shutdownFailed, withdrawalFailed, retiring
 
         public var errorDescription: String? {
             switch self {
             case .busy: "Another GUI is attached."
+            case .retiring: "The idle daemon is retiring for an update. Try again shortly."
             case .incompatible: "Incompatible daemon. Reconnect with a compatible Mistty build."
             case .changed: "The workspace changed. Check daemon status and confirm again."
             case .withdrawalFailed: "Sessions ended, but a stale daemon socket remains. Check socket permissions before restarting."
@@ -117,10 +118,11 @@ public final class Handshake: Sendable {
 
     public init() {}
 
-    public func negotiate(_ hello: Hello) throws(Failure) -> Welcome {
+    public func negotiate(_ hello: Hello, admitting: Bool = true) throws(Failure) -> Welcome {
         guard hello.minimum <= 1, hello.maximum >= 1, hello.codec == Self.codec else {
             throw .incompatible
         }
+        guard admitting else { throw .retiring }
         let attachment = hello.role == .gui ? UUID() : nil
         if let attachment {
             let granted = state.withLock {
