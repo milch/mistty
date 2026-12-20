@@ -82,6 +82,35 @@ final class CodexHookTests: XCTestCase {
     }
   }
 
+  func testPermissionRequestOnlySkipsAutomaticReviewForTheMatchingTurn() throws {
+    let transcript = FileManager.default.temporaryDirectory.appendingPathComponent("\(UUID()).jsonl")
+    defer { try? FileManager.default.removeItem(at: transcript) }
+    let input = try JSONSerialization.data(withJSONObject: [
+      "hook_event_name": "PermissionRequest", "tool_name": "Bash", "session_id": "root",
+      "turn_id": "current", "transcript_path": transcript.path,
+    ])
+    func context(_ turn: String, _ reviewer: String) -> String {
+      #"{"type":"turn_context","payload":{"turn_id":"\#(turn)","approvals_reviewer":"\#(reviewer)"}}"#
+    }
+
+    XCTAssertEqual(try AgentHook.action(agent: "codex", input: input), .status(.needsInput))
+    for reviewer in ["auto_review", "guardian_subagent"] {
+      let lines = [
+        context("previous", "user"), context("current", reviewer),
+        #"{"type":"response_item","payload":{"approvals_reviewer":"user"}}"#,
+      ]
+      try lines.joined(separator: "\n").write(to: transcript, atomically: true, encoding: .utf8)
+      XCTAssertNil(try AgentHook.action(agent: "codex", input: input))
+      XCTAssertEqual(try AgentHook.action(agent: "claude", input: input), .status(.needsInput))
+    }
+
+    let previous = context("previous", "auto_review")
+    for lines in [[previous], [previous, context("current", "user")], ["invalid"]] {
+      try lines.joined(separator: "\n").write(to: transcript, atomically: true, encoding: .utf8)
+      XCTAssertEqual(try AgentHook.action(agent: "codex", input: input), .status(.needsInput))
+    }
+  }
+
   func testCodexIgnoresNestedAndUnsupportedEvents() throws {
     for payload in [
       #"{"hook_event_name":"SubagentStart","agent_id":"nested","session_id":"root"}"#,
