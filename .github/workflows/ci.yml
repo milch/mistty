@@ -65,11 +65,13 @@ jobs:
           restore-keys: |
             spm-test-${{ runner.os }}-
 
-      - name: Build libghostty
-        # `just test` doesn't depend on this in the justfile (you can
-        # iterate locally without rebuilding ghostty), but the test
-        # target's linker needs the xcframework.
-        run: just build-libghostty
+      - name: Build Ghostty libraries
+        run: just build-daemon-libs
+
+      - name: Check headless VT linkage
+        run: |
+          swift build --product misttyd
+          bash Tests/Daemon/build-check.sh
 
       - name: Run tests
         # Also skip `ChromePolishSnapshotTests` — those compare PNG

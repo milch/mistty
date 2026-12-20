@@ -136,7 +136,7 @@ build:
     swift build
 
 # Build the app (release)
-build-release: build-libghostty
+build-release: build-daemon-libs
     swift build -c release
 
 # Package as .app bundle (debug)
@@ -528,12 +528,31 @@ patch-ghostty:
     fi
     for p in "${patches[@]:$applied}"; do echo "Applying $(basename "$p")"; git apply "$p"; done
 
-# Build libghostty from the vendored submodule (requires nix).
-build-libghostty: patch-ghostty
+_private-ghostty-outputs:
     #!/usr/bin/env bash
-    if ! nix develop --command bash -c "cd vendor/ghostty && zig build -Dapp-runtime=none -Doptimize=ReleaseFast -Dxcframework-target=native -Demit-macos-app=false"; then
-      exit 1
-    fi
+    set -euo pipefail
+    main=$(git worktree list --porcelain | sed -n '1s/^worktree //p')
+    outputs=(vendor/ghostty/macos/GhosttyKit.xcframework vendor/ghostty/zig-out/share vendor/ghostty/zig-out/lib/ghostty-vt.xcframework)
+    for dir in vendor vendor/ghostty vendor/ghostty/{macos,zig-out,zig-out/lib}; do
+      if [[ -L "$dir" ]]; then
+        echo "Refusing linked directory $dir" >&2
+        exit 1
+      fi
+    done
+    for output in "${outputs[@]}"; do
+      if [[ -L "$output" && ( "$PWD" == "$main" || "$(readlink "$output")" != "$main/$output" ) ]]; then
+        echo "Refusing unknown link $output" >&2
+        exit 1
+      fi
+    done
+    for output in "${outputs[@]}"; do
+      if [[ -L "$output" ]]; then unlink "$output"; fi
+    done
+
+build-libghostty: build-daemon-libs
+
+build-daemon-libs: _private-ghostty-outputs patch-ghostty
+    nix develop --command bash -ec 'cd vendor/ghostty && zig build -Dapp-runtime=none -Doptimize=ReleaseFast -Dxcframework-target=native -Demit-macos-app=false && zig build -Demit-lib-vt=true -Demit-xcframework=true -Doptimize=ReleaseFast'
 
 # Enter the nix dev shell
 dev:
@@ -544,46 +563,23 @@ setup:
     git submodule update --init --recursive
     @echo "Now run 'just build-libghostty' to build libghostty"
 
-# Set up a fresh git worktree: init the ghostty submodule and symlink the
-# prebuilt GhosttyKit.xcframework from the main checkout so `swift build`
-# can link without rebuilding libghostty per worktree.
 setup-worktree:
     #!/usr/bin/env bash
     set -euo pipefail
-    MAIN_WT=$(git worktree list --porcelain | awk '/^worktree / {print $2; exit}')
-    if [ "$(pwd)" = "$MAIN_WT" ]; then
+    main=$(git worktree list --porcelain | sed -n '1s/^worktree //p')
+    if [[ "$PWD" == "$main" ]]; then
       echo "setup-worktree runs inside secondary worktrees only. Use 'just setup' in the main checkout."
       exit 1
     fi
     git submodule update --init vendor/ghostty
-    XCF="vendor/ghostty/macos/GhosttyKit.xcframework"
-    MAIN_XCF="$MAIN_WT/$XCF"
-    if [ -e "$XCF" ]; then
-      echo "xcframework already present at $XCF"
-    elif [ -e "$MAIN_XCF" ]; then
-      ln -s "$MAIN_XCF" "$XCF"
-      echo "Symlinked $XCF -> $MAIN_XCF"
-    else
-      echo "Error: main checkout has no prebuilt xcframework at $MAIN_XCF"
-      echo "Run 'just build-libghostty' in the main checkout first."
-      exit 1
+    just _private-ghostty-outputs
+    vt=vendor/ghostty/zig-out/lib/ghostty-vt.xcframework/macos-arm64_x86_64
+    if [[ ! -f vendor/ghostty/macos/GhosttyKit.xcframework/Info.plist ||
+          ! -d vendor/ghostty/zig-out/share/ghostty ||
+          ! -d vendor/ghostty/zig-out/share/terminfo ||
+          ! -f "$vt/Headers/module.modulemap" || ! -f "$vt/libghostty-vt.a" ]]; then
+      just build-daemon-libs
     fi
-    # Share libghostty's bundled resources (themes, shell-integration,
-    # terminfo) with the worktree. `just bundle` copies these into the .app
-    # so a UI-launched Mistty can resolve its theme and spawn shells with
-    # `TERM=xterm-ghostty` instead of falling back to xterm-256color.
-    SHARE="vendor/ghostty/zig-out/share"
-    MAIN_SHARE="$MAIN_WT/$SHARE"
-    if [ -e "$SHARE" ]; then
-      echo "share dir already present at $SHARE"
-    elif [ -e "$MAIN_SHARE" ]; then
-      mkdir -p "$(dirname "$SHARE")"
-      ln -s "$MAIN_SHARE" "$SHARE"
-      echo "Symlinked $SHARE -> $MAIN_SHARE"
-    else
-      echo "Warning: main checkout has no $MAIN_SHARE — 'just bundle' in this worktree will fail until you run 'just build-libghostty' in the main checkout." >&2
-    fi
-    echo "Worktree ready. Try: swift build"
 
 # Format Swift code (requires swift-format)
 fmt:

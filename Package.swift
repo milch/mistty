@@ -1,15 +1,42 @@
 // swift-tools-version: 6.0
+import Foundation
 import PackageDescription
+
+let vtSlice = "vendor/ghostty/zig-out/lib/ghostty-vt.xcframework/macos-arm64_x86_64"
+let vtPath = URL(fileURLWithPath: #filePath).deletingLastPathComponent().appendingPathComponent(vtSlice).path
+let vtHeaders: [SwiftSetting] = [.unsafeFlags(["-Xcc", "-I\(vtPath)/Headers"])]
 
 let package = Package(
     name: "Mistty",
     platforms: [.macOS(.v14)],
+    products: [
+        .executable(name: "misttyd", targets: ["MisttyDaemon"]),
+    ],
     dependencies: [
         .package(url: "https://github.com/LebJe/TOMLKit", from: "0.6.0"),
         .package(url: "https://github.com/apple/swift-argument-parser", from: "1.3.0"),
         .package(url: "https://github.com/pointfreeco/swift-snapshot-testing", from: "1.17.0"),
     ],
     targets: [
+        .systemLibrary(
+            name: "GhosttyVt",
+            path: "\(vtSlice)/Headers"
+        ),
+        .target(
+            name: "MisttyDaemonCore",
+            dependencies: ["GhosttyVt"],
+            path: "MisttyDaemonCore",
+            swiftSettings: vtHeaders,
+            linkerSettings: [
+                .unsafeFlags(["\(vtPath)/libghostty-vt.a"]),
+            ]
+        ),
+        .executableTarget(
+            name: "MisttyDaemon",
+            dependencies: ["MisttyDaemonCore"],
+            path: "MisttyDaemon",
+            swiftSettings: vtHeaders
+        ),
         .target(
             name: "MisttyShared",
             dependencies: [
