@@ -18,6 +18,9 @@ When working on an isolated branch via `git worktree add .worktrees/<name> -b <b
 
 If the main checkout doesn't have a prebuilt xcframework, run `just build-libghostty` in the main checkout first (requires the nix devshell).
 
+### Commits
+- Write commit messages in Conventional Commits format, using `type(scope): description` or `type: description` when no scope is needed.
+
 ### Code conventions
 - No unsolicited comments; never narrate what code does if names already tell you.
 - No trailing summary docs unless the user asked for them.
