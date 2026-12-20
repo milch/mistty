@@ -1,0 +1,426 @@
+import Foundation
+
+package enum WorkspacePaneUpdate: Sendable {
+    case title(String?)
+    case directory(URL?)
+    case geometry(GridSize)
+
+    fileprivate func apply(to pane: inout WorkspacePane) throws {
+        switch self {
+        case let .title(title): pane.processTitle = title
+        case let .directory(directory): pane.currentWorkingDirectory = directory
+        case let .geometry(size):
+            guard size.columns > 0, size.rows > 0 else { throw WorkspaceError.invalidOperation }
+            pane.size = size
+        }
+    }
+}
+
+package final class WorkspaceModel {
+    private var workspace = WorkspaceDraft()
+    private var listeners: [UUID: AsyncStream<WorkspaceChange>.Continuation] = [:]
+    package private(set) var revision: UInt64 = 0
+    package var state: WorkspaceState { workspace.state }
+
+    package init() {}
+
+    deinit {
+        for listener in listeners.values { listener.finish() }
+    }
+
+    package func subscribe(
+        onTermination: @escaping @Sendable (UUID) -> Void = { _ in }
+    ) -> AsyncStream<WorkspaceChange> {
+        let id = UUID()
+        let (stream, continuation) = AsyncStream<WorkspaceChange>.makeStream(
+            bufferingPolicy: .bufferingOldest(32))
+        continuation.onTermination = { _ in onTermination(id) }
+        listeners[id] = continuation
+        continuation.yield(WorkspaceChange(revision: revision, commandID: nil, state: state))
+        return stream
+    }
+
+    package func unsubscribe(_ id: UUID) {
+        listeners.removeValue(forKey: id)?.finish()
+    }
+
+    @discardableResult
+    package func execute(
+        _ request: WorkspaceRequest,
+        prepare: (WorkspaceState, WorkspaceState) throws -> Void = { _, _ in }
+    ) throws -> WorkspaceChange {
+        guard request.baseRevision == revision else {
+            throw WorkspaceError.staleRevision(current: revision)
+        }
+        return try commit(request.command, id: request.id, prepare: prepare)
+    }
+
+    @discardableResult
+    package func generated(_ command: WorkspaceCommand) throws -> WorkspaceChange {
+        try commit(command, id: nil, prepare: { _, _ in })
+    }
+
+    private func commit(
+        _ command: WorkspaceCommand, id: UUID?,
+        prepare: (WorkspaceState, WorkspaceState) throws -> Void
+    ) throws -> WorkspaceChange {
+        var next = workspace
+        try next.apply(command)
+        try prepare(state, next.state)
+        return publish(next, id: id)
+    }
+
+    @discardableResult
+    package func update(_ pane: PaneIdentity, _ event: WorkspacePaneUpdate) throws -> WorkspaceChange {
+        var next = workspace
+        try next.update(pane, event)
+        return publish(next, id: nil)
+    }
+
+    private func publish(_ next: WorkspaceDraft, id: UUID?) -> WorkspaceChange {
+        workspace = next
+        revision += 1
+        let change = WorkspaceChange(revision: revision, commandID: id, state: state)
+        for (id, listener) in listeners {
+            if case .enqueued = listener.yield(change) { continue }
+            unsubscribe(id)
+        }
+        return change
+    }
+}
+
+private struct WorkspaceDraft {
+    var state = WorkspaceState()
+    var closed: [WorkspaceWindow] = []
+    var nextWindow = 1
+    var nextSession = 1
+    var nextTab = 1
+    var nextPane = 1
+    var nextPopup = 1
+
+    private struct SessionIndex {
+        let w: Int
+        let s: Int
+    }
+
+    private struct TabIndex {
+        let session: SessionIndex
+        let t: Int
+    }
+
+    private subscript(_ index: SessionIndex) -> WorkspaceSession {
+        get { state.windows[index.w].sessions[index.s] }
+        set { state.windows[index.w].sessions[index.s] = newValue }
+    }
+
+    private subscript(_ index: TabIndex) -> WorkspaceTab {
+        get { self[index.session].tabs[index.t] }
+        set { self[index.session].tabs[index.t] = newValue }
+    }
+
+    private func window(_ id: Int) throws -> Int {
+        guard let index = state.windows.firstIndex(where: { $0.id == id }) else {
+            throw WorkspaceError.notFound
+        }
+        return index
+    }
+
+    private func session(where matches: (WorkspaceSession) -> Bool) throws -> SessionIndex {
+        for (w, window) in state.windows.enumerated() {
+            if let s = window.sessions.firstIndex(where: matches) { return SessionIndex(w: w, s: s) }
+        }
+        throw WorkspaceError.notFound
+    }
+
+    private func session(_ id: Int) throws -> SessionIndex {
+        try session { $0.id == id }
+    }
+
+    private func tab(where matches: (WorkspaceTab) -> Bool) throws -> TabIndex {
+        for (w, window) in state.windows.enumerated() {
+            for (s, session) in window.sessions.enumerated() {
+                if let t = session.tabs.firstIndex(where: matches) {
+                    return TabIndex(session: SessionIndex(w: w, s: s), t: t)
+                }
+            }
+        }
+        throw WorkspaceError.notFound
+    }
+
+    private func tab(_ id: Int) throws -> TabIndex {
+        try tab { $0.id == id }
+    }
+
+    private func owner(of pane: PaneIdentity) throws -> TabIndex {
+        guard let index = try? tab(where: { $0.panes.contains { $0.identity == pane } }) else {
+            throw WorkspaceError.stalePane
+        }
+        return index
+    }
+
+    mutating func update(_ pane: PaneIdentity, _ event: WorkspacePaneUpdate) throws {
+        if let i = try? owner(of: pane), let p = self[i].panes.firstIndex(where: { $0.identity == pane }) {
+            try event.apply(to: &self[i].panes[p])
+        } else if let s = try? session(where: { $0.popups.contains { $0.pane.identity == pane } }),
+                  let p = self[s].popups.firstIndex(where: { $0.pane.identity == pane }) {
+            try event.apply(to: &self[s].popups[p].pane)
+        } else {
+            throw WorkspaceError.stalePane
+        }
+    }
+
+    mutating func apply(_ command: WorkspaceCommand) throws {
+        switch command {
+        case let .createWindow(sidebar):
+            state.windows.append(WorkspaceWindow(id: nextWindow, sidebarVisible: sidebar))
+            state.activeWindowID = nextWindow
+            nextWindow += 1
+        case let .focusWindow(id):
+            state.activeWindowID = state.windows[try window(id)].id
+        case let .setSidebar(id, visible):
+            state.windows[try window(id)].sidebarVisible = visible
+        case let .closeWindow(id):
+            let closedWindow = state.windows.remove(at: try window(id))
+            if state.activeWindowID == id { state.activeWindowID = state.windows.last?.id }
+            if !closedWindow.sessions.isEmpty {
+                closed.append(closedWindow)
+                if closed.count > 10 { closed.removeFirst() }
+                state.canReopenWindow = true
+            }
+        case .reopenWindow:
+            try reopenWindow()
+
+        case let .createSession(id, name, directory, customName, _, ssh):
+            let w = try window(id)
+            var session = WorkspaceSession(id: nextSession, name: name, customName: customName,
+                                           directory: directory, sshCommand: ssh)
+            session.add(newTab(directory: directory))
+            state.windows[w].sessions.append(session)
+            state.windows[w].activeSessionID = session.id
+            nextSession += 1
+        case let .renameSession(id, name):
+            self[try session(id)].customName = name
+        case let .reparentSession(id, directory):
+            self[try session(id)].reparent(directory)
+        case let .selectSession(id):
+            select(try session(id))
+        case let .cycleSession(id, forward):
+            let w = state.windows[try window(id)]
+            select(try session(w.sessions.neighbor(of: w.activeSessionID, forward: forward)))
+        case let .reorderSessions(id, ids):
+            let w = try window(id)
+            try state.windows[w].sessions.reorder(ids)
+        case let .closeSession(id):
+            closeSession(try session(id))
+
+        case let .createTab(id, title, _):
+            let s = try session(id)
+            let new = newTab(directory: self[s].directory, title: title)
+            self[s].add(new)
+        case let .renameTab(id, title):
+            self[try tab(id)].customTitle = title
+        case let .selectTab(id):
+            select(try tab(id))
+        case let .cycleTab(id, forward):
+            let s = self[try session(id)]
+            select(try tab(s.tabs.neighbor(of: s.activeTabID, forward: forward)))
+        case let .reorderTabs(id, ids):
+            try self[session(id)].tabs.reorder(ids)
+        case let .closeTab(id):
+            closeTab(try tab(id))
+
+        case let .split(pane, direction, inheritSSH):
+            let i = try owner(of: pane)
+            let session = self[i.session]
+            let source = self[i].panes.first { $0.identity == pane }
+            let directory = inheritSSH && session.sshCommand != nil
+                ? session.directory : source?.currentWorkingDirectory ?? source?.directory ?? self[i].directory
+            var new = newPane(directory: directory)
+            if let source { new.size = source.size }
+            self[i].insert(new, beside: pane.id, direction: direction)
+        case let .movePane(pane, destination, direction):
+            try move(pane, to: destination, direction: direction)
+        case let .breakPane(pane):
+            try move(pane, to: nil, direction: .horizontal)
+        case let .focusPane(pane):
+            let i = try owner(of: pane)
+            self[i].focus(pane.id)
+            select(i)
+        case let .navigate(pane, direction):
+            let i = try owner(of: pane)
+            guard let target = self[i].layout.adjacentPaneID(from: pane.id, direction: direction) else {
+                throw WorkspaceError.invalidOperation
+            }
+            self[i].focus(target)
+            select(i)
+        case let .swap(pane, direction):
+            let i = try owner(of: pane)
+            guard self[i].layout.swapPane(pane.id, direction: direction) != nil else {
+                throw WorkspaceError.invalidOperation
+            }
+            self[i].sortPanes()
+        case let .toggleZoom(pane):
+            let i = try owner(of: pane)
+            self[i].focus(pane.id)
+            self[i].zoomedPaneID = self[i].zoomedPaneID == nil ? pane.id : nil
+        case let .rotate(pane):
+            try self[owner(of: pane)].layout.rotateDirection(containing: pane.id)
+        case let .resize(pane, delta, direction):
+            guard delta.isFinite else { throw WorkspaceError.invalidOperation }
+            try self[owner(of: pane)].layout.resizeSplit(containing: pane.id, delta: delta, along: direction)
+        case let .resizeCells(pane, cells, direction):
+            let i = try owner(of: pane)
+            guard let size = self[i].panes.first(where: { $0.identity == pane })?.size,
+                  let rect = self[i].layout.unitRect(of: pane.id) else { throw WorkspaceError.stalePane }
+            let tabCells = direction == .horizontal
+                ? CGFloat(size.columns) / rect.width : CGFloat(size.rows) / rect.height
+            self[i].layout.resizeSplit(containing: pane.id, cells: cells, along: direction,
+                                       cellSize: 1, tabSize: tabCells)
+        case let .resizeDivider(a, b, delta):
+            let i = try owner(of: a)
+            guard self[i].panes.contains(where: { $0.identity == b }) else { throw WorkspaceError.stalePane }
+            guard a != b, delta.isFinite else { throw WorkspaceError.invalidOperation }
+            self[i].layout.resizeSplit(between: a.id, and: b.id, delta: delta)
+        case let .standardLayout(id, layout):
+            let i = try tab(id)
+            self[i].zoomedPaneID = nil
+            self[i].layout = SplitTree(root: SplitTree.apply(layout, to: self[i].layout.leafIDs))
+            self[i].sortPanes()
+        case let .closePane(pane):
+            let i = try owner(of: pane)
+            self[i].remove(pane.id)
+            if self[i].panes.isEmpty { closeTab(i) }
+
+        case let .openPopup(id, definition):
+            try open(definition, in: session(id), toggle: false)
+        case let .togglePopup(id, definition):
+            try open(definition, in: session(id), toggle: true)
+        case let .hidePopup(id), let .closePopup(id):
+            let s = try session { $0.popups.contains { $0.id == id } }
+            if self[s].activePopupID == id { self[s].activePopupID = nil }
+            if case .closePopup = command { self[s].popups.removeAll { $0.id == id } }
+        }
+    }
+
+    private mutating func newPane(directory: URL) -> WorkspacePane {
+        defer { nextPane += 1 }
+        return WorkspacePane(identity: PaneIdentity(id: nextPane), directory: directory)
+    }
+
+    private mutating func newTab(directory: URL, title: String? = nil) -> WorkspaceTab {
+        defer { nextTab += 1 }
+        return WorkspaceTab(id: nextTab, pane: newPane(directory: directory), title: title)
+    }
+
+    private mutating func select(_ index: SessionIndex) {
+        state.activeWindowID = state.windows[index.w].id
+        state.windows[index.w].activeSessionID = self[index].id
+        self[index].lastActivatedAt = Date()
+    }
+
+    private mutating func select(_ index: TabIndex) {
+        select(index.session)
+        self[index.session].activeTabID = self[index].id
+    }
+
+    private mutating func closeSession(_ index: SessionIndex) {
+        let removed = state.windows[index.w].sessions.remove(at: index.s)
+        if state.windows[index.w].activeSessionID == removed.id {
+            state.windows[index.w].activeSessionID = state.windows[index.w].sessions.last?.id
+            if let last = state.windows[index.w].sessions.indices.last {
+                state.windows[index.w].sessions[last].lastActivatedAt = Date()
+            }
+        }
+    }
+
+    private mutating func closeTab(_ index: TabIndex) {
+        self[index.session].removeTab(at: index.t)
+        if self[index.session].tabs.isEmpty { closeSession(index.session) }
+    }
+
+    private mutating func move(_ identity: PaneIdentity, to id: Int?, direction: SplitDirection) throws {
+        let source = try owner(of: identity)
+        let s = source.session
+        guard let pane = self[source].panes.first(where: { $0.identity == identity }) else {
+            throw WorkspaceError.stalePane
+        }
+        if let id {
+            guard id != self[source].id,
+                  let target = self[s].tabs.firstIndex(where: { $0.id == id })
+            else { throw WorkspaceError.invalidOperation }
+            let active = self[s].tabs[target].activePaneID
+            self[s].tabs[target].insert(pane, beside: active, direction: direction)
+            self[s].activeTabID = id
+        } else {
+            guard self[source].panes.count > 1 else { throw WorkspaceError.invalidOperation }
+            self[s].add(WorkspaceTab(id: nextTab, pane: pane))
+            nextTab += 1
+        }
+        self[source].remove(identity.id)
+        if self[source].panes.isEmpty { self[s].removeTab(at: source.t) }
+    }
+
+    private mutating func open(_ definition: PopupDefinition, in index: SessionIndex, toggle: Bool) throws {
+        let session = self[index]
+        if let existing = session.popups.first(where: { $0.definition.name == definition.name }) {
+            self[index].activePopupID = toggle && session.activePopupID == existing.id ? nil : existing.id
+            return
+        }
+        guard definition.width.isFinite, definition.height.isFinite else {
+            throw WorkspaceError.invalidOperation
+        }
+        let directory: URL
+        switch definition.cwdSource {
+        case .session: directory = session.directory
+        case .home: directory = FileManager.default.homeDirectoryForCurrentUser
+        case .activePane:
+            let pane = session.activeTab?.activePane
+            directory = pane?.currentWorkingDirectory ?? pane?.directory ?? session.directory
+        }
+        let popup = WorkspacePopup(id: nextPopup, definition: definition, pane: newPane(directory: directory))
+        self[index].popups.append(popup)
+        self[index].activePopupID = nextPopup
+        nextPopup += 1
+    }
+
+    private mutating func reopenWindow() throws {
+        guard var window = closed.popLast() else { throw WorkspaceError.notFound }
+        state.canReopenWindow = !closed.isEmpty
+        window.id = nextWindow
+        nextWindow += 1
+        for s in window.sessions.indices {
+            window.sessions[s].id = nextSession
+            nextSession += 1
+            window.sessions[s].popups = []
+            window.sessions[s].activePopupID = nil
+            for t in window.sessions[s].tabs.indices {
+                window.sessions[s].tabs[t].zoomedPaneID = nil
+                for p in window.sessions[s].tabs[t].panes.indices {
+                    var pane = window.sessions[s].tabs[t].panes[p]
+                    pane.identity = PaneIdentity(id: pane.id)
+                    pane.processTitle = nil
+                    window.sessions[s].tabs[t].panes[p] = pane
+                }
+            }
+        }
+        window.activeSessionID = window.sessions.first?.id
+        window.sessions[0].lastActivatedAt = Date()
+        state.windows.append(window)
+        state.activeWindowID = window.id
+    }
+}
+
+private extension Array where Element: Identifiable, Element.ID == Int {
+    func neighbor(of id: Int?, forward: Bool) throws -> Int {
+        guard let index = firstIndex(where: { $0.id == id }) else { throw WorkspaceError.notFound }
+        return self[(index + (forward ? 1 : count - 1)) % count].id
+    }
+
+    mutating func reorder(_ ids: [Int]) throws {
+        let byID = Dictionary(uniqueKeysWithValues: map { ($0.id, $0) })
+        guard ids.count == count, Set(ids) == Set(byID.keys) else {
+            throw WorkspaceError.invalidOperation
+        }
+        self = ids.compactMap { byID[$0] }
+    }
+}

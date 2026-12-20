@@ -1,10 +1,4 @@
-enum SplitDirection: Sendable, Equatable {
-  case horizontal, vertical
+import MisttyShared
 
-  var toggled: SplitDirection {
-    switch self {
-    case .horizontal: return .vertical
-    case .vertical: return .horizontal
-    }
-  }
-}
+typealias SplitDirection = MisttyShared.SplitDirection
+typealias NavigationDirection = MisttyShared.NavigationDirection
