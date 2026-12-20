@@ -232,6 +232,83 @@ final class AgentHookTests: XCTestCase {
   }
 
   @MainActor
+  func testRestoredCompletionSurvivesRegistrationAndMatchingSessionStart() async throws {
+    let skipSurfaceCreation = TerminalSurfaceView.skipSurfaceCreation
+    TerminalSurfaceView.skipSurfaceCreation = true
+    defer { TerminalSurfaceView.skipSurfaceCreation = skipSurfaceCreation }
+    for agent in ["claude", "codex"] {
+      let id = UUID().uuidString.lowercased()
+      let store = WindowsStore()
+      let tab = store.createWindow().createSession(name: "test", directory: URL(fileURLWithPath: "/tmp")).tabs[0]
+      tab.splitActivePane(direction: .horizontal)
+      for pane in tab.panes {
+        _ = try XCTUnwrap(pane.registerAgent(pid: getpid(), agent: agent, store: store))
+        XCTAssertTrue(pane.bindAgentSession(id, starting: true))
+        store.record(.agent(agent, .done), paneID: pane.id, viewed: pane === tab.panes[0])
+        store.record(.osc("unrelated", "notification"), paneID: pane.id, viewed: false)
+      }
+
+      let data = try JSONEncoder().encode(store.takeSnapshot())
+      let restored = WindowsStore()
+      restored.restore(from: try JSONDecoder().decode(WorkspaceSnapshot.self, from: data), config: RestoreConfig())
+      let window = try XCTUnwrap(restored.pendingRestoreStates.first)
+      restored.registerRestoredWindow(window)
+      let panes = window.sessions[0].tabs[0].panes
+      let service = MisttyIPCService(windowsStore: restored)
+      XCTAssertEqual(restored.attentionCounts.completed, 2)
+      XCTAssertEqual(restored.attentionRows.map(\.id), [panes[1].id])
+      XCTAssertEqual(restored.attentionRows.first?.reason, .completed)
+
+      for pane in panes {
+        let unread = pane === panes[1]
+        XCTAssertFalse(pane.attention.oscUnread)
+        _ = pane.surfaceView
+        let launch = try XCTUnwrap(pane.registerAgent(pid: getpid(), agent: agent, store: restored))
+        XCTAssertEqual(pane.attention.status, .done)
+        XCTAssertEqual(pane.attention.agentUnread, unread)
+        for _ in 0..<2 {
+          let start = await request("reportAgent", launch: launch, service: service,
+            extra: ["hook": "SessionStart", "sessionID": id, "status": "idle"])
+          XCTAssertNil(start)
+          XCTAssertEqual(pane.attention.status, .done)
+          XCTAssertEqual(pane.attention.agentUnread, unread)
+        }
+        let working = await request("reportAgent", launch: launch, service: service,
+          extra: ["sessionID": id, "status": "working"])
+        XCTAssertNil(working)
+        XCTAssertEqual(pane.attention.status, .working)
+        XCTAssertFalse(pane.attention.unread)
+      }
+    }
+  }
+
+  @MainActor
+  func testDifferentSessionAndRealIdleEventClearRestoredCompletion() async throws {
+    for differentSession in [true, false] {
+      let store = WindowsStore()
+      let window = store.createWindow()
+      let pane = window.createSession(name: "test", directory: URL(fileURLWithPath: "/tmp")).tabs[0].panes[0]
+      let id = UUID().uuidString
+      _ = try XCTUnwrap(pane.registerAgent(pid: getpid(), agent: "codex", store: store))
+      XCTAssertTrue(pane.bindAgentSession(id, starting: false))
+      store.record(.agent("codex", .done), paneID: pane.id, viewed: false)
+      store.closeWindow(window)
+      _ = try XCTUnwrap(store.reopenMostRecentClosed())
+      let reopened = try XCTUnwrap(store.pendingRestoreStates.first)
+      store.registerRestoredWindow(reopened)
+      let restored = reopened.sessions[0].tabs[0].panes[0]
+      XCTAssertTrue(restored.attention.agentUnread)
+      let launch = try XCTUnwrap(restored.registerAgent(pid: getpid(), agent: "codex", store: store))
+      let report = await request("reportAgent", launch: launch, service: MisttyIPCService(windowsStore: store),
+        extra: ["hook": differentSession ? "SessionStart" : "Interrupt",
+                "sessionID": differentSession ? UUID().uuidString : id, "status": "idle"])
+      XCTAssertNil(report)
+      XCTAssertEqual(restored.attention.status, .idle)
+      XCTAssertTrue(store.attentionRows.isEmpty)
+    }
+  }
+
+  @MainActor
   func testMatchingHookSessionsAreIndependentAcrossPanes() async throws {
     let store = WindowsStore()
     let window = store.createWindow()

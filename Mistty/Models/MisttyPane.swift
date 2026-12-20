@@ -128,10 +128,12 @@ final class MisttyPane: Identifiable {
       return nil
     }
 
-    cancelAgentLaunch()
+    let resuming = agentLaunch == nil && manualGroupIsForeground == nil
+      && pendingAgentSession?.agent == agent
+    cancelAgentLaunch(keepingPendingSession: resuming)
     agentLaunch = (launch, agent, manualGroupIsForeground != nil)
     agentExitSource = source
-    store.record(.exit, paneID: id, viewed: false)
+    if !resuming { store.record(.exit, paneID: id, viewed: false) }
     if !leaderAlive {
       agentLeaderExited(launch, store: store, manualGroupIsForeground: manualGroupIsForeground)
     }
@@ -175,21 +177,29 @@ final class MisttyPane: Identifiable {
     if current.launch.sessionID != agentLaunch?.launch.sessionID {
       agentLaunch = current
     }
+    pendingAgentSession = nil
     return true
   }
 
   var restorableAgentSession: AgentSessionSnapshot? {
-    guard let current = agentLaunch else { return pendingAgentSession }
-    guard !current.isManual, let id = current.launch.sessionID, current.launch.isAlive else { return nil }
-    if let surface = surfaceViewIfLoaded {
-      let pgid = surface.foregroundPgid
-      guard pgid > 0, getpgid(current.launch.pid) == pgid else { return nil }
+    if let current = agentLaunch {
+      guard !current.isManual, current.launch.isAlive else { return nil }
+      if let surface = surfaceViewIfLoaded {
+        let pgid = surface.foregroundPgid
+        guard pgid > 0, getpgid(current.launch.pid) == pgid else { return nil }
+      }
     }
-    let session = AgentSessionSnapshot(agent: current.agent, sessionID: id)
+    guard let agent = agentLaunch?.agent ?? pendingAgentSession?.agent,
+      let id = agentLaunch?.launch.sessionID ?? pendingAgentSession?.sessionID
+    else { return nil }
+    let session = AgentSessionSnapshot(
+      agent: agent, sessionID: id,
+      completion: attention.status == .done ? (attention.agentUnread ? .unread : .reviewed) : nil)
     return session.resumeCommand == nil ? nil : session
   }
 
   func endAgentSession(store: WindowsStore) {
+    pendingAgentSession = nil
     agentLaunch?.launch.endSession()
     AgentTrace.log(id, "Claude session ended, awaiting SessionStart")
     store.record(.exit, paneID: id, viewed: false)
@@ -203,8 +213,8 @@ final class MisttyPane: Identifiable {
     return true
   }
 
-  private func cancelAgentLaunch() {
-    pendingAgentSession = nil
+  private func cancelAgentLaunch(keepingPendingSession: Bool = false) {
+    if !keepingPendingSession { pendingAgentSession = nil }
     agentExitSource?.cancel()
     agentExitSource = nil
     agentGroupTimer?.cancel()
@@ -242,7 +252,13 @@ final class MisttyPane: Identifiable {
     )
     view.pane = self
     _surfaceView = view
-    pendingAgentSession = nil
+    if pendingAgentSession != nil {
+      DispatchQueue.main.asyncAfter(deadline: .now() + 10) { [weak self] in
+        guard let self, self.agentLaunch == nil, self.pendingAgentSession != nil else { return }
+        self.pendingAgentSession = nil
+        self.attention.apply(.exit, viewed: false, sequence: 0)
+      }
+    }
     return view
   }
 

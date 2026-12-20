@@ -120,6 +120,12 @@ extension WindowsStore {
         let tab = Self.restoreTab(
           from: tabSnap, paneIDGen: paneIDGen,
           config: config, maxPaneID: &maxPaneID)
+        for pane in tab.panes {
+          guard let session = pane.pendingAgentSession, let completion = session.completion else { continue }
+          attentionSequence += 1
+          pane.attention.apply(
+            .agent(session.agent, .done), viewed: completion == .reviewed, sequence: attentionSequence)
+        }
         session.addTabByRestore(tab)
       }
 

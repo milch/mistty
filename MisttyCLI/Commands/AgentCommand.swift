@@ -84,7 +84,7 @@ struct AgentCommand: ParsableCommand {
                 "paneId": paneId, "instance": instance.uuidString,
                 "generation": generation.uuidString, "sessionID": sessionID,
             ]
-            if agent == "claude", event.name == "SessionStart" || event.name == "SessionEnd" {
+            if event.name == "SessionStart" || (agent == "claude" && event.name == "SessionEnd") {
                 params["hook"] = event.name
             }
             let method: String

@@ -155,6 +155,8 @@ Use it for themes and colors, advanced font rendering, mouse/selection behavior,
 
 When Mistty restarts, it restores your windows, sessions, tabs, panes, and working directories. If a foreground Claude Code or Codex integration reported a session UUID, Mistty resumes that conversation automatically. This takes precedence over restore rules and skips replaying the original arguments. Reopening a closed window works the same way.
 
+Restored conversations keep their Done status and whether the completion is unread. Mistty waits for fresh agent reports before showing Working or Waiting.
+
 For other panes, including agents without a session UUID, Mistty relaunches the foreground process if it matches a rule below. SSH also reconnects by default. Remaining panes open a shell at the saved directory.
 
 | Key        | Type         | Description                                                                                                         |

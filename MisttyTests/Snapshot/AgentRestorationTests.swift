@@ -80,7 +80,7 @@ final class AgentRestorationTests: XCTestCase {
     for (pane, id) in zip(tab.panes, ids) {
       _ = try XCTUnwrap(pane.registerAgent(pid: getpid(), agent: "codex", store: store))
       XCTAssertTrue(pane.bindAgentSession(id, starting: false))
-      store.record(.agent("codex", .needsInput), paneID: pane.id, viewed: false)
+      store.record(.agent("codex", id == firstID ? .needsInput : .working), paneID: pane.id, viewed: false)
     }
 
     let data = try JSONEncoder().encode(store.takeSnapshot())
@@ -104,6 +104,26 @@ final class AgentRestorationTests: XCTestCase {
     next.restore(from: restored.takeSnapshot(), config: RestoreConfig())
     let unopened = try XCTUnwrap(next.pendingRestoreStates.first).sessions[0].tabs[0]
     XCTAssertEqual(unopened.panes.map(\.command), panes.map(\.command))
+  }
+
+  func testReviewBeforeAgentStartsSurvivesAnotherRestore() throws {
+    let store = WindowsStore()
+    let pane = store.createWindow().createSession(name: "work", directory: directory).tabs[0].panes[0]
+    _ = try XCTUnwrap(pane.registerAgent(pid: getpid(), agent: "codex", store: store))
+    XCTAssertTrue(pane.bindAgentSession(firstID, starting: false))
+    store.record(.agent("codex", .done), paneID: pane.id, viewed: false)
+
+    let restored = WindowsStore()
+    restored.restore(from: store.takeSnapshot(), config: RestoreConfig())
+    restored.registerRestoredWindow(try XCTUnwrap(restored.pendingRestoreStates.first))
+    XCTAssertEqual(restored.attentionRows.map(\.id), [pane.id])
+    restored.record(.review, paneID: pane.id, viewed: true)
+
+    let next = WindowsStore()
+    next.restore(from: restored.takeSnapshot(), config: RestoreConfig())
+    next.registerRestoredWindow(try XCTUnwrap(next.pendingRestoreStates.first))
+    XCTAssertEqual(next.attentionCounts.completed, 1)
+    XCTAssertTrue(next.attentionRows.isEmpty)
   }
 
   func testReopeningWindowResumesOnlyCurrentClaudeSession() throws {

@@ -7,12 +7,18 @@ public enum SplitDirectionSnapshot: String, Codable, Sendable {
 }
 
 public struct AgentSessionSnapshot: Codable, Sendable, Equatable {
+  public enum Completion: String, Codable, Sendable {
+    case unread, reviewed
+  }
+
   public let agent: String
   public let sessionID: String
+  public let completion: Completion?
 
-  public init(agent: String, sessionID: String) {
+  public init(agent: String, sessionID: String, completion: Completion? = nil) {
     self.agent = agent
     self.sessionID = sessionID
+    self.completion = completion
   }
 
   public var resumeCommand: String? {
