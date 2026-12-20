@@ -72,6 +72,7 @@ enum MisttyMain {
       #endif
       _ = NSApplication.shared
       reportListenerFailure(error)
+      if (error as? POSIXError)?.code == .EADDRINUSE { return }
       let existing = UnixSocket.connect(path: DaemonPaths.server.cli, nonBlocking: true)
       if existing >= 0 {
         close(existing)

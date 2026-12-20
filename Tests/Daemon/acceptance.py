@@ -162,9 +162,10 @@ def workspace(fixture, native):
     require(not json.loads((root / "mistty-dev-recovery.json").read_text())["windows"], "Clear checkpoint")
     started = (root / "started").read_text().splitlines()
     hooks = (root / "hooks").read_text().splitlines()
-    require(len(started) >= 3 and hooks[0] == started[0], "Fixture launch and hook attribution")
+    require(len(started) >= 3 and hooks == [started[0]], "Fixture launch and hook attribution")
+    received = int((root / "accepted-agent-reports").read_text())
     require(original == attached, "PID, TTY and start times")
-    print(",".join(map(str, original)), ",".join(map(str, attached)), len(hooks),
+    print(",".join(map(str, original)), ",".join(map(str, attached)), received,
           sum(not gone(pid) for pid in original), len(started) - 3)
 
 

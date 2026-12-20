@@ -39,7 +39,7 @@ binary = Path(sys.argv[1])
 symbols = subprocess.check_output(["nm", binary])
 image = binary.read_bytes()
 for marker in (b"MISTTY_FIXTURE_", b"--probe", b"--serve-fixture", b"--check-vt", b"--proof-root",
-               b"--daemon-proof", b"ProofWindow", b"driveFixture", b"DaemonProfile", b"MisttyDaemon5Probe"):
+               b"delay-second-launch", b"accepted-agent-reports", b"--daemon-proof", b"ProofWindow", b"driveFixture", b"DaemonProfile", b"MisttyDaemon5Probe"):
     if marker in symbols or marker in image:
         sys.exit(f"error: {marker!r} in release {binary.name}")
 CHECK

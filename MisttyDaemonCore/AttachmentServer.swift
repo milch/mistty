@@ -44,12 +44,13 @@ public final class AttachmentServer: Sendable {
         self.cli = cli
     }
 
-    public func run(ready: () -> Void = {}) throws -> Never {
+    package func run(ready: @Sendable () -> Void = {}) async throws -> Never {
         let gui = try owner.listen(gui: true)
         let commands = try owner.listen(gui: false)
         guard fcntl(gui.fileDescriptor, F_SETFL, O_NONBLOCK) == 0 else { throw POSIXError(.EIO) }
         let source = DispatchSource.makeReadSource(fileDescriptor: gui.fileDescriptor, queue: guiQueue)
         source.setEventHandler { [self] in drainGUI(gui) }
+        await workspace.startRestoredCommands()
         source.activate()
         ready()
         withExtendedLifetime(source) { acceptCommands(commands) }

@@ -65,16 +65,32 @@ public final class SocketOwner: Sendable {
             }
             guard errno == ECONNREFUSED else { throw Self.failure }
             let record = identity(path, info)
-            guard managed.contains(record) else { throw POSIXError(.EADDRINUSE) }
+            guard managed.contains(record) ||
+                (path == paths.cli && info.st_mode & 0o7777 == 0o600 && Self.legacySocketIsClosed(path))
+            else { throw POSIXError(.EADDRINUSE) }
             stale.append((path, record))
         }
         return stale
     }
 
+    private static func legacySocketIsClosed(_ path: String) -> Bool {
+        guard var addr = UnixSocket.makeSockaddr(path: path) else { return false }
+        let fd = socket(AF_UNIX, SOCK_DGRAM, 0)
+        guard fd >= 0 else { return false }
+        defer { close(fd) }
+        guard fcntl(fd, F_SETFD, FD_CLOEXEC) == 0, fcntl(fd, F_SETFL, O_NONBLOCK) == 0 else { return false }
+        return withUnsafePointer(to: &addr) { address in
+            address.withMemoryRebound(to: sockaddr.self, capacity: 1) {
+                Darwin.connect(fd, $0, socklen_t(MemoryLayout<sockaddr_un>.size)) == -1 && errno == ECONNREFUSED
+            }
+        }
+    }
+
     private func clearStaleEndpoints(_ stale: [(String, Data)]) throws {
         for (path, original) in stale {
             var current = stat()
-            guard lstat(path, &current) == 0, identity(path, current) == original else {
+            guard lstat(path, &current) == 0, current.st_uid == geteuid(), current.st_nlink == 1,
+                  identity(path, current) == original else {
                 throw POSIXError(.EADDRINUSE)
             }
             guard unlink(path) == 0 else { throw Self.failure }

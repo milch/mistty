@@ -35,8 +35,6 @@ final class RemoteSurfaceTests: HeadlessCLIFixture {
     @MainActor
     private final class Client {
         var frames = [PaneFrame]()
-        var subscriptions = 0
-        var resubscriptions: Int { max(subscriptions - 1, 0) }
         var replayedInput: [Data] { frames.compactMap { if case .input = $0.kind { $0.bytes } else { nil } } }
 
         func send(_ frame: PaneFrame) -> Bool {
@@ -59,7 +57,6 @@ final class RemoteSurfaceTests: HeadlessCLIFixture {
 
     private func start(_ cursor: PaneCursor, attachment: UUID = UUID()) throws {
         try remote.begin(cursor, attachment: attachment, send: client.send)
-        client.subscriptions += 1
         try remote.accept(PaneFrame(cursor: cursor, kind: .snapshotHeader(
             size: size, configRevision: 0, byteCount: 2)))
         try remote.accept(PaneFrame(cursor: cursor, kind: .snapshotChunk(offset: 0), bytes: Data([1])))
@@ -91,8 +88,46 @@ final class RemoteSurfaceTests: HeadlessCLIFixture {
         XCTAssertEqual(view.sizes, [size, larger])
         XCTAssertFalse(view.inputEnabledWhileRestoring)
         XCTAssertEqual(view.appliedSequences, [41, 42])
-        XCTAssertEqual(client.resubscriptions, 1)
         XCTAssertEqual(client.replayedInput.count, 0)
+    }
+
+    func testDisplayRenewsExactlyOneSubscriptionAfterInterruptedSnapshot() async throws {
+        var pair = [Int32](repeating: -1, count: 2)
+        guard socketpair(AF_UNIX, SOCK_STREAM, 0, &pair) == 0 else { throw POSIXError(.EIO) }
+        let socket = FileHandle(fileDescriptor: pair[0], closeOnDealloc: true)
+        let peer = FileHandle(fileDescriptor: pair[1], closeOnDealloc: true)
+        let server = try AttachmentChannel<DaemonControl, GUIControl>(socket: peer)
+        let transport = DaemonClient()
+        let replica = WorkspaceReplica()
+        defer { transport.disconnect(); server.disconnect() }
+        let welcome = try Handshake().negotiate(Hello(role: .gui))
+        let initial = WorkspaceChange(revision: 1, commandID: nil, state: WorkspaceState())
+        XCTAssertTrue(server.enqueue(.control(.snapshot(initial))))
+        try await transport.attach(welcome: welcome, connection: socket, replica: replica)
+        let store = WindowsStore(replica: replica)
+        let display = PaneDisplay(pane: MisttyPane(remote: pane), store: store)
+        let cancel = display.subscribe(client: transport, attachment: try XCTUnwrap(welcome.attachment))
+        defer { cancel() }
+        func next() async throws -> AttachmentFrame<GUIControl> {
+            try await Task.detached { try server.read(deadline: .now() + 3) }.value
+        }
+        guard case .control(.subscribe(pane, let first)) = try await next() else {
+            return XCTFail("Expected subscription")
+        }
+        let cut = PaneCursor(epoch: welcome.epoch, pane: pane, generation: first, sequence: 40)
+        for kind in [PaneFrame.Kind.published, .snapshotHeader(size: size, configRevision: 0, byteCount: 2),
+                     .resync(.overflow)] {
+            XCTAssertTrue(server.enqueue(.pane(PaneFrame(cursor: cut, kind: kind))))
+        }
+        guard case .control(.unsubscribe(pane, first)) = try await next(),
+              case .control(.subscribe(pane, let second)) = try await next() else {
+            return XCTFail("Expected ordered replacement")
+        }
+        XCTAssertNotEqual(first, second)
+        transport.reloadConfig()
+        guard case .control(.reload) = try await next() else {
+            return XCTFail("Duplicate subscription or replayed input")
+        }
     }
 
     func testOldCallbacksAndGenerationsCannotSendToNewConnection() throws {

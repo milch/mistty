@@ -67,6 +67,10 @@ package final class PaneRegistry {
             for session in next.sessions {
                 for pane in session.tabs.flatMap(\.panes) where !existing.contains(pane.identity) {
                     let (exec, mode) = command?.launch(in: session) ?? (nil, .command)
+                    #if DEBUG
+                    if command == nil, pane.id == 2, let root = DaemonMode.fixtureRoot, root == launcher.home.path,
+                       unlink(root + "/delay-second-launch") == 0 { usleep(500_000) }
+                    #endif
                     let resume = restoring[pane.id]
                     let request = LaunchRequest(pane: pane.identity, directory: pane.currentWorkingDirectory ?? pane.directory,
                                                 command: resume ?? exec, mode: resume == nil ? mode : .shell,

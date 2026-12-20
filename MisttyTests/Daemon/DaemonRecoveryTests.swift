@@ -58,7 +58,8 @@ final class DaemonRecoveryTests: XCTestCase {
     func testOversizedImportNeverRunsResumeCommand() throws {
         let request = Data(#"{"chunks":[],"oversizedImport":true}"#.utf8)
         let checks = try DaemonFixture.run(request, as: [String: Bool].self)
-        for key in ["rejected", "noLaunch", "sizeBeforeSpawn", "noCheckpoint", "noPublication", "discarded", "retry"] {
+        for key in ["rejected", "noLaunch", "sizeBeforeSpawn", "noCheckpoint", "noPublication", "discarded", "retry",
+                    "waitForListener"] {
             XCTAssertEqual(checks[key], true, key)
         }
     }

@@ -134,6 +134,14 @@ public final class PaneWorker: @unchecked Sendable {
         try queue.sync { try writeInput(data) }
     }
 
+    func startRestoredCommand(_ bytes: Data) {
+        queue.async { [self] in
+            guard !finished else { return }
+            do { try writeInput(bytes) }
+            catch { finish(terminate: true) }
+        }
+    }
+
     private func writeInput(_ data: Data) throws {
         if finished, let dismiss = onDismiss, !data.isEmpty {
             onDismiss = nil

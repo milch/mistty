@@ -69,9 +69,7 @@ final class MisttyPane: Identifiable {
   }
 
   var isRunningNeovim: Bool {
-    guard let title = processTitle?.lowercased() else { return false }
-    let neovimNames = ["nvim", "neovim", "vim"]
-    return neovimNames.contains(where: { title == $0 || title.hasPrefix($0 + " ") })
+    TerminalTitle.isNeovim(processTitle)
   }
 
   /// True when the local foreground process is a network-shell wrapper
@@ -82,6 +80,7 @@ final class MisttyPane: Identifiable {
   /// this property keeps remote nvim sessions navigating Mistty's local
   /// panes instead.
   var isInRemoteShell: Bool {
+    if isDaemonBacked { return daemonRemoteShell }
     // Resolving the foreground process is a multi-syscall walk (tcgetpgrp,
     // proc_listpids, per-member describe). The ctrl-hjkl nav monitor reads
     // this per keypress (incl. autorepeat) while nvim is focused, so cache
@@ -99,6 +98,8 @@ final class MisttyPane: Identifiable {
     remoteShellCache = (value, now)
     return value
   }
+
+  private var daemonRemoteShell = false
 
   @ObservationIgnored
   private var remoteShellCache: (value: Bool, at: ContinuousClock.Instant)?
@@ -119,6 +120,7 @@ final class MisttyPane: Identifiable {
     directory = pane.directory
     currentWorkingDirectory = pane.currentWorkingDirectory
     processTitle = pane.processTitle
+    daemonRemoteShell = pane.remoteShell ?? false
     attention = pane.attention
   }
 

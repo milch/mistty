@@ -1,5 +1,6 @@
 import contextlib
 import ctypes
+import fcntl
 import json
 import os
 import re
@@ -84,7 +85,9 @@ class Fixture:
     def matches(self, pid, binary="Mistty"):
         buffer = ctypes.create_string_buffer(4096)
         length = ctypes.CDLL("/usr/lib/libproc.dylib").proc_pidpath(pid, buffer, len(buffer))
-        return length > 0 and os.fsdecode(buffer.value) == str(self.app / "Contents/MacOS" / binary)
+        apps = (self.app, self.root / "Previous.app") if binary == "misttyd" else (self.app,)
+        return length > 0 and any(os.fsdecode(buffer.value) == str(app / "Contents/MacOS" / binary)
+                                  for app in apps)
 
     def teardown(self, pid):
         if self.matches(pid):
@@ -153,11 +156,30 @@ class Fixture:
         self.action(action)
         return json.loads(self.response())
 
+    def daemon_pids(self):
+        candidates = subprocess.run(["/usr/bin/pgrep", "-x", "misttyd"], capture_output=True)
+        require(candidates.returncode in (0, 1), "Daemon enumeration")
+        return [pid for pid in map(int, candidates.stdout.split()) if self.matches(pid, "misttyd")]
+
     def cleanup(self):
-        if (self.root / "mistty-dev-gui.sock").exists():
-            subprocess.run([self.cli, "daemon", "stop", "--yes"], env=self.env, timeout=15,
-                           stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
-        shutil.rmtree(self.root)
+        if not self.root.exists():
+            return
+        if self.daemon_pids():
+            try:
+                subprocess.run([self.cli, "daemon", "stop", "--yes"], cwd=self.root, env=self.env,
+                               timeout=15, capture_output=True, check=True)
+            except (OSError, subprocess.SubprocessError) as error:
+                if live := self.daemon_pids():
+                    raise RuntimeError(f"Failed to stop fixture {live}. Preserved {self.root}") from error
+            wait_for(lambda: not self.daemon_pids(), f"Fixture daemon still running. Preserved {self.root}")
+        lock = self.root / "mistty-dev.lock"
+        with lock.open("a") as handle:
+            try:
+                fcntl.flock(handle, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            except BlockingIOError as error:
+                raise RuntimeError(f"Fixture owner still holds {lock}. Preserved {self.root}") from error
+            require(not self.daemon_pids(), f"Fixture daemon still running. Preserved {self.root}")
+            shutil.rmtree(self.root)
 
 
 def survival(force):

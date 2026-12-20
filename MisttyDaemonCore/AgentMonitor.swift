@@ -22,6 +22,9 @@ final class AgentMonitor {
         deinit { source.cancel() }
     }
 
+    #if DEBUG
+    private var acceptedReports = 0
+    #endif
     private let model: WorkspaceModel
     private let exited: @Sendable (AgentLaunch) -> Void
     var pending: Set<PaneIdentity> = []
@@ -94,8 +97,9 @@ final class AgentMonitor {
         if current.attention.unread { record(.review, pane: pane) }
     }
 
-    func apply(_ effects: [ScopedEffect], pane: PaneIdentity, notificationsEnabled: Bool) {
-        for item in effects {
+    func apply(_ worker: PaneWorker, notificationsEnabled: Bool) {
+        let pane = worker.identity
+        for item in worker.takeEffects() {
             switch item.effect {
             case .geometry(let grid):
                 if model.state.panes.first(where: { $0.identity == pane })?.size != grid {
@@ -106,10 +110,15 @@ final class AgentMonitor {
                     _ = try? model.update(pane, .bell(model.revision + 1))
                 }
             case .title(let value):
-                if let title = TerminalTitle.sanitized(value),
-                   model.state.panes.first(where: { $0.identity == pane })?.processTitle != title {
-                    _ = try? model.update(pane, .title(title))
+                guard let title = TerminalTitle.sanitized(value),
+                      let current = model.state.panes.first(where: { $0.identity == pane }),
+                      current.processTitle != title else { continue }
+                var remote: Bool?
+                if TerminalTitle.isNeovim(title), !TerminalTitle.isNeovim(current.processTitle) {
+                    let process = ForegroundProcessResolver.current(foregroundPgid: worker.foregroundGroup())
+                    remote = process.map { ForegroundProcessResolver.remoteShellExecutables.contains($0.executable) }
                 }
+                _ = try? model.update(pane, .title(title, remoteShell: remote))
             case .pwd(let value):
                 let directory: URL?
                 if value.isEmpty {
@@ -248,6 +257,13 @@ final class AgentMonitor {
                     remove(pane)
                 }
             } else if let status {
+                #if DEBUG
+                if let root = DaemonMode.fixtureRoot {
+                    acceptedReports += 1
+                    try Data(String(acceptedReports).utf8).write(
+                        to: URL(filePath: root + "/accepted-agent-reports"), options: .atomic)
+                }
+                #endif
                 let unsupported = session != nil && current.name == "claude" && status == .needsInput
                     && !current.launch.supportsClaudePermissionRecovery
                 if let value = model.state.panes.first(where: { $0.identity == pane }),

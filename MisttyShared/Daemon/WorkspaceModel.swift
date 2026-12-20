@@ -1,7 +1,8 @@
 import Foundation
 
 package enum WorkspacePaneUpdate: Sendable {
-    case title(String?)
+    case title(String?, remoteShell: Bool? = nil)
+    case remoteShell(Bool)
     case directory(URL?)
     case geometry(GridSize)
     case exited(Int32)
@@ -18,7 +19,10 @@ package enum WorkspacePaneUpdate: Sendable {
             pane.bellSequence = sequence
             if let sequence { pane.attention.recordBell(sequence: sequence) }
         case let .progress(progress): pane.progress = progress
-        case let .title(title): pane.processTitle = title
+        case let .title(title, remote):
+            pane.processTitle = title
+            if let remote { pane.remoteShell = remote }
+        case let .remoteShell(remote): pane.remoteShell = remote
         case let .directory(directory): pane.currentWorkingDirectory = directory
         case let .exited(status): pane.exitStatus = status
         case let .geometry(size):
@@ -32,6 +36,7 @@ package final class WorkspaceModel {
     private var workspace = WorkspaceDraft()
     private var listeners: [UUID: AsyncStream<WorkspaceChange>.Continuation] = [:]
     package private(set) var commandRevision: UInt64 = 0
+    package private(set) var endAllRevision: UInt64 = 0
     package private(set) var revision: UInt64 = 0
     package var state: WorkspaceState { workspace.state }
 
@@ -55,6 +60,7 @@ package final class WorkspaceModel {
         next.nextPane = (next.state.panes.map(\.id).max() ?? 0) + 1
         try prepare(next.state)
         commandRevision = publish(next, id: nil).revision
+        endAllRevision = commandRevision
     }
 
     deinit {
@@ -126,6 +132,10 @@ package final class WorkspaceModel {
         var next = workspace
         try next.apply(command, capture: capture, home: home, sequence: revision + 1)
         try prepare(state, next.state)
+        if Set(state.windows.map(\.id)) != Set(next.state.windows.map(\.id)) ||
+            Set(state.panes.map(\.identity)) != Set(next.state.panes.map(\.identity)) {
+            endAllRevision = revision + 1
+        }
         let change = publish(next, id: id)
         commandRevision = change.revision
         return change

@@ -7,6 +7,7 @@ package actor WorkspaceService {
     private var checkpoint: CheckpointStore?
     private var lastSaved: WorkspaceSnapshot?
     private var pendingExits: Set<PaneIdentity> = []
+    private var pendingRestore: [(PaneIdentity, Data)] = []
     private var metadataTask: Task<Void, Never>?
     let handshake: Handshake
     package nonisolated let clipboard: ClipboardBroker
@@ -72,8 +73,13 @@ package actor WorkspaceService {
             let staged = decision == .restore && !idleUpgrade ? nil : try checkpoint?.stage(snapshot)
             let commands = snapshot.commands(using: .load(home: launcher.home))
             try registry.reconcile(from: state, to: next, command: nil, bundleURL: bundleURL,
-                                   launcher: launcher, restoring: commands) {
+                                   launcher: launcher) {
                 try staged?.commit()
+            }
+            for pane in next.panes {
+                if let input = LaunchRequest.InputMode.shell.initialInput(commands[pane.id]) {
+                    pendingRestore.append((pane.identity, Data(input.utf8)))
+                }
             }
             trackPendingAgents(in: next.panes)
         }
@@ -85,6 +91,14 @@ package actor WorkspaceService {
             }
         }
         return decision
+    }
+
+    package func startRestoredCommands() {
+        let pending = pendingRestore
+        pendingRestore.removeAll()
+        for (identity, bytes) in pending {
+            worker(identity)?.startRestoredCommand(bytes)
+        }
     }
 
     private var upgradeAction: UpgradeAction {
@@ -112,14 +126,16 @@ package actor WorkspaceService {
                                    panes: state.panes.count, pid: getpid(), action: upgradeAction)
         guard !stopping else { throw .shutdownFailed }
         guard let stop else { return current }
-        guard current == stop else { throw .changed }
+        guard stop.epoch == current.epoch, stop.pid == current.pid, stop.windows == current.windows,
+              stop.panes == current.panes, (model.endAllRevision...revision).contains(stop.revision)
+        else { throw .changed }
         guard let checkpoint else { throw .shutdownFailed }
         do { try checkpoint.save(.empty) }
         catch { throw .shutdownFailed }
         stopping = true
         metadataTask?.cancel()
         for pane in state.panes { registry.close(pane.identity) }
-        return current
+        return stop
     }
 
     private func flushMetadata() {
@@ -127,7 +143,16 @@ package actor WorkspaceService {
         for pane in pendingExits { closeExitedPane(pane) }
         guard let checkpoint, !state.tabs.isEmpty, pendingExits.isEmpty else { return }
         do {
-            let current = try state.snapshot(capture: capture)
+            let current = try state.snapshot { pane in
+                let saved = capture(pane)
+                let remote = saved.captured.map {
+                    ForegroundProcessResolver.remoteShellExecutables.contains($0.executable)
+                } ?? false
+                if remote != (pane.remoteShell ?? false) {
+                    _ = try? model.update(pane.identity, .remoteShell(remote))
+                }
+                return saved
+            }
             guard current != lastSaved else { return }
             try checkpoint.save(current)
             lastSaved = current
@@ -182,7 +207,7 @@ package actor WorkspaceService {
 
     private func handle(_ pane: PaneIdentity, _ event: PaneRegistry.Event) {
         guard let worker = registry.worker(pane) else { return }
-        agents.apply(worker.takeEffects(), pane: pane, notificationsEnabled: config.notifications)
+        agents.apply(worker, notificationsEnabled: config.notifications)
         if case .effects = event { return }
         agents.remove(pane)
         if case .exited(let status, true) = event {

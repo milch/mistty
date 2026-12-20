@@ -3,10 +3,35 @@ import os
 import signal
 import sys
 from pathlib import Path
+from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from acceptance import bundled, gone, owner, refused
 from launch import children, require, wait_for
+
+
+def fixture_cleanup():
+    with bundled() as fixture:
+        fixture.call("daemon", "start")
+        daemon = owner(fixture)
+        checkpoint = fixture.root / "mistty-dev-recovery.json"
+        checkpoint.chmod(0o644)
+        try:
+            with patch("launch.shutil.rmtree", side_effect=AssertionError("Removed a live fixture")):
+                try:
+                    fixture.cleanup()
+                except RuntimeError as error:
+                    require(str(fixture.root) in str(error), "Identify the surviving fixture")
+                else:
+                    raise AssertionError("Ignored failed stop")
+            require(owner(fixture) == daemon, "Failed stop must preserve daemon endpoints")
+        finally:
+            checkpoint.chmod(0o600)
+        require(fixture.matches(daemon, "misttyd"), "Verified daemon loss target")
+        os.kill(daemon, signal.SIGKILL)
+        wait_for(lambda: gone(daemon), "Fixture loss")
+    require(not fixture.root.exists(), "Clean up a dead fixture with stale endpoints")
+    print("PASS failed stop preserves verified daemon and dead fixture cleanup succeeds")
 
 
 def login(fixture):
@@ -85,6 +110,8 @@ def recovery(fixture, choice, native):
 
 
 if __name__ == "__main__":
+    if "--headless" in sys.argv:
+        fixture_cleanup()
     with bundled() as fixture:
         login(fixture)
     for choice in ("restore", "fresh"):

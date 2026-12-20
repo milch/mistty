@@ -76,6 +76,6 @@ enum MisttyDaemon {
         }
         try clearStaleEndpoints()
         let server = AttachmentServer(owner: owner, handshake: handshake, cli: CLIService(workspace: workspace))
-        try server.run(ready: ready)
+        try await server.run(ready: ready)
     }
 }

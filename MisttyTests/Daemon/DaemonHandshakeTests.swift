@@ -1,4 +1,5 @@
 import Darwin
+@testable import Mistty
 @testable import MisttyShared
 import XCTest
 
@@ -67,6 +68,7 @@ final class DaemonHandshakeTests: XCTestCase {
         XCTAssertEqual(winners.count, 1)
         let slow = try connect(root)
         defer { try? slow.close() }
+        try slow.write(contentsOf: Data([0, 0, 0, 32, 123]))
         for data in [Data([0,0,0,0]), Data([255,255,255,255]), Data([0,0,0,4,0]), Data([0,0,0,1,123])] {
             let bad = try connect(root)
             try bad.write(contentsOf: data)
@@ -94,9 +96,15 @@ final class DaemonHandshakeTests: XCTestCase {
         let reconnected = try XCTUnwrap(next)
         XCTAssertEqual(reconnected.epoch, first.epoch)
         XCTAssertNotEqual(reconnected.attachment, first.attachment)
+        var timeout = timeval(tv_sec: 5, tv_usec: 0)
+        XCTAssertEqual(setsockopt(slow.fileDescriptor, SOL_SOCKET, SO_RCVTIMEO, &timeout,
+                                  socklen_t(MemoryLayout.size(ofValue: timeout))), 0)
+        var byte: UInt8 = 0
+        XCTAssertEqual(recv(slow.fileDescriptor, &byte, 1, 0), 0)
+        XCTAssertEqual(try exchange(connect(root), role: "probe").welcome?.epoch, first.epoch)
     }
 
-    private func legacyListener(at path: String) throws -> FileHandle {
+    private func legacyListener(at path: String, listening: Bool = true) throws -> FileHandle {
         var addr = try XCTUnwrap(UnixSocket.makeSockaddr(path: path))
         let fd = socket(AF_UNIX, SOCK_STREAM, 0)
         guard fd >= 0 else { throw POSIXError(.EIO) }
@@ -106,7 +114,7 @@ final class DaemonHandshakeTests: XCTestCase {
                 Darwin.bind(fd, $0, socklen_t(MemoryLayout<sockaddr_un>.size))
             }
         }
-        guard bound == 0, chmod(path, 0o600) == 0, listen(fd, 5) == 0 else { throw POSIXError(.EIO) }
+        guard bound == 0, chmod(path, 0o600) == 0, !listening || listen(fd, 5) == 0 else { throw POSIXError(.EIO) }
         return listener
     }
 
@@ -179,8 +187,50 @@ final class DaemonHandshakeTests: XCTestCase {
             XCTAssertGreaterThanOrEqual(fd, 0)
             close(fd)
             try listener.close()
-            XCTAssertThrowsError(try SocketOwner.acquire(paths: paths))
-            XCTAssertTrue(FileManager.default.fileExists(atPath: endpoint))
+            if gui {
+                XCTAssertThrowsError(try SocketOwner.acquire(paths: paths))
+                XCTAssertTrue(FileManager.default.fileExists(atPath: endpoint))
+            } else {
+                let daemon = try launch(root)
+                try eventually { (try? self.connect(root)) != nil }
+                XCTAssertTrue(daemon.isRunning)
+                XCTAssertNotNil(try exchange(connect(root), role: "probe").welcome)
+            }
+        }
+    }
+
+    @MainActor
+    func testDisabledDirectOwnerMigratesLegacySocket() async throws {
+        let paths = DaemonPaths(fixtureRoot: try fixture())
+        let legacy = try legacyListener(at: paths.cli)
+        try legacy.close()
+        let owner = try XCTUnwrap(MisttyMain.acquireDirectOwner(enabled: false, paths: paths))
+        let listener = try owner.listen(gui: false)
+        withExtendedLifetime(listener) {
+            let peer = UnixSocket.connect(path: paths.cli)
+            XCTAssertGreaterThanOrEqual(peer, 0)
+            close(peer)
+        }
+    }
+
+    func testLegacyCLIRequiresAbsenceAndStablePrivateIdentity() throws {
+        let paths = DaemonPaths(fixtureRoot: try fixture())
+        let bound = try legacyListener(at: paths.cli, listening: false)
+        XCTAssertThrowsError(try SocketOwner.acquire(paths: paths))
+        XCTAssertEqual(listen(bound.fileDescriptor, 1), 0)
+        let peer = UnixSocket.connect(path: paths.cli)
+        XCTAssertGreaterThanOrEqual(peer, 0)
+        close(peer)
+        try bound.close()
+        XCTAssertEqual(chmod(paths.cli, 0o644), 0)
+        XCTAssertThrowsError(try SocketOwner.acquire(paths: paths))
+        XCTAssertEqual(chmod(paths.cli, 0o600), 0)
+        let (owner, clear) = try SocketOwner.reserve(paths: paths)
+        XCTAssertEqual(unlink(paths.cli), 0)
+        let replacement = try legacyListener(at: paths.cli)
+        try withExtendedLifetime(owner) {
+            XCTAssertThrowsError(try clear())
+            try assertSaturatedListenerSurvives(replacement, paths: paths)
         }
     }
 

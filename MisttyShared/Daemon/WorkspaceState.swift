@@ -124,6 +124,7 @@ package struct WorkspacePane: Identifiable, Codable, Equatable, Sendable {
     package var directory: URL
     package var currentWorkingDirectory: URL?
     package var processTitle: String?
+    package var remoteShell: Bool?
     package var attention = PaneAttention()
     package var agentSession: AgentSessionSnapshot?
     package var bellSequence: UInt64?

@@ -237,6 +237,86 @@ final class DaemonLaunchTests: XCTestCase {
         }
     }
 
+    func testRestoredAgentRegistersAfterDelayedSiblingLaunch() async throws {
+        let root = try fixture()
+        let home = URL(filePath: root)
+        let bin = home.appendingPathComponent("Mistty.app/Contents/Resources/bin")
+        let agent = bin.appendingPathComponent("codex")
+        let cli = Self.helper.deletingLastPathComponent().appendingPathComponent("MisttyCLI")
+        try FileManager.default.createDirectory(at: bin, withIntermediateDirectories: true)
+        try """
+            #!/bin/sh
+            echo "$$" >> "$HOME/attempts"
+            if "\(cli.path)" agent register codex $$ >/dev/null; then
+                touch "$HOME/registered"
+            else
+                touch "$HOME/rejected"
+            fi
+            exec /bin/cat
+            """.write(to: agent, atomically: true, encoding: .utf8)
+        XCTAssertEqual(chmod(agent.path, 0o700), 0)
+        let agentSession = AgentSessionSnapshot(agent: "codex", sessionID: UUID().uuidString)
+        let layout = LayoutNodeSnapshot.split(direction: .horizontal,
+            a: .leaf(pane: PaneSnapshot(id: 1, agentSession: agentSession)),
+            b: .leaf(pane: PaneSnapshot(id: 2)), ratio: 0.5)
+        let session = SessionSnapshot(id: 1, name: "fixture", directory: home, lastActivatedAt: Date(),
+                                      tabs: [TabSnapshot(id: 1, layout: layout)])
+        let window = WindowSnapshot(id: 1, sessions: [session], activeSessionID: 1)
+        let snapshot = WorkspaceSnapshot(version: 2, windows: [window], activeWindowID: 1)
+        let file = DaemonPaths(fixtureRoot: root).recovery
+        try JSONEncoder().encode(snapshot).write(to: URL(filePath: file))
+        XCTAssertEqual(chmod(file, 0o600), 0)
+        try Data().write(to: home.appendingPathComponent("delay-second-launch"))
+        let launcher = DaemonLauncher(fixtureRoot: root, helper: Self.helper)
+        let welcome = try await launcher.connectOrStart(.restore)
+        let end = ContinuousClock.now + .seconds(5)
+        while access(root + "/registered", F_OK) != 0, access(root + "/rejected", F_OK) != 0,
+              ContinuousClock.now < end {
+            try await Task.sleep(for: .milliseconds(10))
+        }
+        XCTAssertEqual(access(root + "/registered", F_OK), 0)
+        XCTAssertEqual(access(root + "/rejected", F_OK), -1)
+        XCTAssertEqual(access(root + "/delay-second-launch", F_OK), -1)
+        let attached = try await launcher.connectOrStart(.restore)
+        XCTAssertEqual(welcome.epoch, attached.epoch)
+        XCTAssertEqual(try launcher.status().panes, 2)
+        XCTAssertEqual(try String(contentsOfFile: root + "/attempts", encoding: .utf8).split(separator: "\n").count, 1)
+    }
+
+    @MainActor
+    func testEndAllIgnoresTitleAndProgressButRejectsSameCountReplacement() async throws {
+        let root = try fixture()
+        let launcher = DaemonLauncher(fixtureRoot: root, helper: Self.helper)
+        _ = try await launcher.connectOrStart(.CLI)
+        try cli(root, ["window", "create"])
+        try cli(root, ["session", "create"])
+        let gui = DaemonLauncher(fixtureRoot: root, helper: Self.helper, role: .gui)
+        let welcome = try XCTUnwrap(gui.connect())
+        let replica = WorkspaceReplica()
+        let client = DaemonClient()
+        defer { client.disconnect() }
+        try await client.attach(welcome: welcome, connection: XCTUnwrap(gui.takeConnection()), replica: replica)
+        let previous = try launcher.status()
+        let first = try XCTUnwrap(replica.state.activePane?.identity)
+        try await replica.send(.closeWindow(1))
+        try await replica.send(.reopenWindow)
+        let replacement = try XCTUnwrap(replica.state.activePane?.identity)
+        XCTAssertEqual(first.id, replacement.id)
+        XCTAssertNotEqual(first.instance, replacement.instance)
+        XCTAssertEqual(try launcher.status().panes, previous.panes)
+        XCTAssertThrowsError(try launcher.stop(previous)) {
+            XCTAssertEqual($0 as? Handshake.Failure, .changed)
+        }
+        let confirmation = try launcher.status()
+        try cli(root, ["pane", "run-command", #"printf "\033]2;new-title\007\033]9;4;1;45\007""#])
+        let deadline = ContinuousClock.now + .seconds(3)
+        while try launcher.status().revision < confirmation.revision + 2, ContinuousClock.now < deadline {
+            try await Task.sleep(for: .milliseconds(10))
+        }
+        XCTAssertGreaterThanOrEqual(try launcher.status().revision, confirmation.revision + 2)
+        try launcher.stop(confirmation)
+    }
+
     func testFailedStopKeepsJobsAvailable() async throws {
         let root = try fixture()
         let launcher = DaemonLauncher(fixtureRoot: root, helper: Self.helper)

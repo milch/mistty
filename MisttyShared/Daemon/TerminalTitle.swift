@@ -9,6 +9,11 @@ import Foundation
 /// receives a title like `"exit …"` and pins it on the tab just before the
 /// pane closes. That's never useful — drop it.
 package enum TerminalTitle {
+  package static func isNeovim(_ value: String?) -> Bool {
+    guard let title = value?.lowercased() else { return false }
+    return ["nvim", "neovim", "vim"].contains { title == $0 || title.hasPrefix($0 + " ") }
+  }
+
   /// Returns `title` trimmed, or `nil` if it should be ignored.
   package static func sanitized(_ title: String) -> String? {
     let trimmed = title.trimmingCharacters(in: .whitespacesAndNewlines)

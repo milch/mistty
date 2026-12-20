@@ -64,6 +64,8 @@ extension RegistryProbe {
         }
         try FileManager.default.removeItem(at: ghostty)
         checks["retry"] = try await workspace.initialize(owner: owner, intent: .GUI) { small } == .import
+        checks["waitForListener"] = !FileManager.default.fileExists(atPath: sentinel.path)
+        await workspace.startRestoredCommands()
         try await waitFor { FileManager.default.fileExists(atPath: sentinel.path) }
         _ = try await workspace.generated(.closeWindow(5))
         return try JSONEncoder().encode(checks)
@@ -109,6 +111,8 @@ extension RegistryProbe {
         } == .choose
         let unanswered = try Data(contentsOf: file)
         let decision = try await second.initialize(owner: owner, intent: .restore)
+        await second.startRestoredCommands()
+        await second.startRestoredCommands()
         let counter = root.appendingPathComponent("count")
         func count() -> Int {
             (try? String(contentsOf: counter, encoding: .utf8).split(separator: "\n").count) ?? 0
@@ -160,6 +164,7 @@ extension RegistryProbe {
         let workspace = service
         var checks = [String: Bool]()
         checks["import"] = try await workspace.initialize(owner: owner, intent: .GUI) { saved } == .import
+        await workspace.startRestoredCommands()
         let state = await workspace.state
         guard state.panes.count == 4, let remote = await workspace.worker(state.panes[2].identity),
               let local = await workspace.worker(state.panes[3].identity) else { throw WorkspaceError.notFound }

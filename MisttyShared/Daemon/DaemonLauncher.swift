@@ -9,7 +9,9 @@ package enum Startup: String, Error, LocalizedError {
         switch self {
         case .recovery: "Daemon jobs were lost. Use daemon start --restore or --fresh."
         case .refused: "Cannot safely read the daemon checkpoint. Check its format and permissions."
-        case .direct: "Another listener owns this socket. Check the running app before starting a daemon."
+        case .direct:
+            "Another listener may own \(DaemonPaths.server.cli). Quit any older app and check daemon status. " +
+            "Only remove a stale socket after verifying no app or daemon owns it. Leave the lock and checkpoint in place."
         case .wrongVariant: "Use the mistty-cli bundled with the target app to start its daemon."
         case .timedOut: "Timed out waiting for the daemon. Check daemon status before trying again."
         case .invalid: "Invalid daemon startup response."

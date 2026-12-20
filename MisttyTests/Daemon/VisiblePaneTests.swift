@@ -5,6 +5,40 @@ import XCTest
 
 final class VisiblePaneTests: HeadlessCLIFixture {
   @MainActor
+  func testRemoteShellSmartNavigationTracksForegroundEvenWithUnchangedTitle() async throws {
+    let paths = try start()
+    let fakeSSH = URL(filePath: paths.directory).appendingPathComponent("ssh")
+    try FileManager.default.copyItem(at: URL(filePath: "/bin/sleep"), to: fakeSSH)
+    let signer = Process()
+    DaemonFixture.isolate(signer, root: paths.directory)
+    signer.executableURL = URL(filePath: "/usr/bin/codesign")
+    signer.arguments = ["-fs", "-", fakeSSH.path]
+    signer.standardError = FileHandle.nullDevice
+    try signer.run()
+    signer.waitUntilExit()
+    XCTAssertEqual(signer.terminationStatus, 0)
+    try cli(paths, ["window", "create"])
+    try cli(paths, ["session", "create", "--directory", paths.directory])
+    let (welcome, socket) = try connectGUI(paths)
+    let client = DaemonClient()
+    let replica = WorkspaceReplica()
+    let store = WindowsStore(replica: replica)
+    replica.onChange = { [weak store] state in store?.project(state) }
+    defer { client.disconnect() }
+    try await client.attach(welcome: welcome, connection: socket, replica: replica)
+    let pane = try XCTUnwrap(store.pane(byId: 1)?.pane)
+    func wait(line: UInt = #line, _ ready: () -> Bool) async throws {
+      let deadline = ContinuousClock.now + .seconds(5)
+      while !ready(), ContinuousClock.now < deadline { try await Task.sleep(for: .milliseconds(20)) }
+      XCTAssertTrue(ready(), line: line)
+    }
+    try cli(paths, ["pane", "run-command", #"printf '\033]2;nvim\007'; ./ssh 3; /bin/sleep 5"#])
+    try await wait { pane.isRunningNeovim && pane.isInRemoteShell }
+    try await wait { pane.isRunningNeovim && !pane.isInRemoteShell }
+    XCTAssertNil(pane.surfaceViewIfLoaded)
+  }
+
+  @MainActor
   func testSwitchHideAndReveal() async throws {
     let paths = try start()
     try cli(paths, ["window", "create"])
