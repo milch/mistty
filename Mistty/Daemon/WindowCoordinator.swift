@@ -14,6 +14,7 @@ final class WindowCoordinator: NSObject, NSWindowDelegate {
   private var quitting = false
   private var selectedWindowID: Int?
   private var pendingClose = Set<Int>()
+  private weak var client: DaemonClient?
   private var cascade = NSPoint.zero
 
   init(replica: WorkspaceReplica, config: ConfigStore, present: @escaping (NSWindow, Bool) -> Void = {
@@ -27,12 +28,64 @@ final class WindowCoordinator: NSObject, NSWindowDelegate {
     super.init()
     replica.onChange = { [weak self] in self?.reconcile($0) }
     let center = NotificationCenter.default
+    center.addObserver(self, selector: #selector(updateVisibility), name: NSApplication.didHideNotification, object: nil)
+    center.addObserver(self, selector: #selector(updateVisibility), name: NSApplication.didUnhideNotification, object: nil)
     center.addObserver(self, selector: #selector(reopen), name: .misttyReopenClosedWindow, object: nil)
     center.addObserver(self, selector: #selector(toggleSidebar), name: .misttyToggleSidebar, object: nil)
     center.addObserver(self, selector: #selector(closeWindow), name: .misttyCloseWindow, object: nil)
     center.addObserver(self, selector: #selector(reloadConfig), name: .misttyReloadConfig, object: nil)
     center.addObserver(self, selector: #selector(applyStyle), name: .misttyConfigDidReload, object: nil)
   }
+
+  func configure(_ client: DaemonClient, attachment: UUID) {
+    self.client = client
+    replica.onShow = { [weak self, weak client] identity in
+      guard let self, let client, let pane = self.resolve(identity) else { return nil }
+      return PaneDisplay(pane: pane, store: self.store).subscribe(client: client, attachment: attachment)
+    }
+    replica.onFocus = { [weak client] pane, sequence in client?.reportFocus(pane, through: sequence) }
+    client.viewport = { [weak self] cursor in
+      guard let pane = self?.resolve(cursor.pane), pane.remoteCursor == cursor,
+            let view = pane.surfaceViewIfLoaded, view.window?.isVisible == true else { return nil }
+      return view.scrolledViewport
+    }
+    client.onReload = { revision in
+      if revision != nil {
+        MisttyApp.reloadConfig()
+      } else if DaemonMode.fixtureRoot == nil {
+        let alert = NSAlert()
+        alert.messageText = "Mistty daemon could not reload config.toml"
+        alert.informativeText = "Check the file for errors. Your previous settings are still in use."
+        alert.runModal()
+      }
+    }
+    guard DaemonMode.fixtureRoot == nil else { return }
+    replica.onBanner = { NotificationService.shared.presentDaemonBanner($0) }
+    client.clipboard = DaemonClient.Clipboard(attachment: attachment, window: { [weak self] identity in
+      guard let pane = self?.resolve(identity), pane.remoteCursor != nil,
+            let window = pane.surfaceViewIfLoaded?.window, window.isVisible,
+            !window.isMiniaturized else { return nil }
+      return window
+    }, reply: { [weak client] in client?.reply($0) })
+  }
+
+  func resolve(_ identity: PaneIdentity) -> MisttyPane? {
+    let pane = store.pane(byId: identity.id)?.pane ?? store.popup(byPaneId: identity.id)?.popup.pane
+    return pane?.identity == identity ? pane : nil
+  }
+
+  @objc private func updateVisibility() {
+    guard !quitting else { return }
+    let visible = replica.state.windows.filter {
+      guard let window = windows[$0.id] else { return false }
+      return window.isVisible && !window.isMiniaturized && !NSApp.isHidden
+    }
+    replica.setVisible(visible.flatMap(\.visiblePanes))
+    store.scheduleAttentionReview()
+  }
+
+  func windowDidMiniaturize(_ notification: Notification) { updateVisibility() }
+  func windowDidDeminiaturize(_ notification: Notification) { updateVisibility() }
 
   func reconcile(_ state: WorkspaceState) {
     guard !quitting else { return }
@@ -68,6 +121,7 @@ final class WindowCoordinator: NSObject, NSWindowDelegate {
       selectedWindowID = id
       present(window, true)
     }
+    updateVisibility()
   }
 
   func windowShouldClose(_ sender: NSWindow) -> Bool {
@@ -85,6 +139,7 @@ final class WindowCoordinator: NSObject, NSWindowDelegate {
     windows[id] = nil
     commandRouter.unregister(windowID: id)
     window.delegate = nil
+    if !reconciling { updateVisibility() }
   }
 
   func windowDidBecomeKey(_ notification: Notification) {
@@ -131,7 +186,7 @@ final class WindowCoordinator: NSObject, NSWindowDelegate {
   }
 
   @objc private func reloadConfig() {
-    MisttyApp.reloadConfig()
+    client?.reloadConfig()
   }
 
   @objc private func applyStyle() {
@@ -160,7 +215,7 @@ private struct DaemonWindowRoot: View {
       .disabled(!replica.isReady)
       .overlay {
         if !replica.isReady {
-          Text(replica.isAttached ? "Refreshing workspace…" : "Disconnected from Mistty daemon")
+          Text(replica.isAttached ? "Refreshing workspace…" : replica.connectionMessage)
             .padding().background(.regularMaterial, in: RoundedRectangle(cornerRadius: 8))
         }
       }

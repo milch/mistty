@@ -244,6 +244,23 @@ final class MisttyPane: Identifiable {
   @ObservationIgnored
   private var _surfaceView: TerminalSurfaceView?
 
+  private(set) var remoteCursor: PaneCursor?
+  var connectionMessage: String?
+
+  func installRemote(_ view: TerminalSurfaceView, cursor: PaneCursor) {
+    view.pane = self
+    _surfaceView = view
+    remoteCursor = cursor
+    connectionMessage = nil
+  }
+
+  func discardRemote() {
+    copyModeState = nil
+    _surfaceView?.tearDownSurface()
+    _surfaceView = nil
+    remoteCursor = nil
+  }
+
   /// The persistent terminal surface view for this pane. Created on first
   /// access so the ghostty surface lives for the lifetime of the pane,
   /// surviving SwiftUI view rebuilds.
@@ -307,8 +324,12 @@ final class MisttyPane: Identifiable {
   /// next runloop tick so the view has a chance to be hosted in a window
   /// (e.g. after a tab switch).
   func focusKeyboardInput() {
-    if isDaemonBacked && _surfaceView == nil { return }
+    if isDaemonBacked && remoteCursor == nil { return }
     DispatchQueue.main.async { [surfaceView] in
+      if surfaceView.isRemoteSurface {
+        guard let window = surfaceView.window, surfaceView.remote != nil, surfaceView.isActive,
+              !AttentionFocus.hasTextResponder(in: window) else { return }
+      }
       surfaceView.window?.makeFirstResponder(surfaceView)
     }
   }

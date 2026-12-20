@@ -89,9 +89,9 @@ final class AgentMonitor {
 
     func review(_ pane: PaneIdentity, through sequence: UInt64) {
         guard let current = model.state.panes.first(where: { $0.identity == pane }) else { return }
-        if current.attention.sequence == sequence, current.attention.unread {
-            record(.review, pane: pane)
-        }
+        guard current.attention.sequence == sequence else { return }
+        if current.bellSequence != nil { _ = try? model.update(pane, .bell(nil)) }
+        if current.attention.unread { record(.review, pane: pane) }
     }
 
     func apply(_ effects: [ScopedEffect], pane: PaneIdentity, notificationsEnabled: Bool) {

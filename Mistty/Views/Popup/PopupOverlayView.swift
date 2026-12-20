@@ -24,8 +24,7 @@ struct PopupOverlayView: View {
       .padding(.vertical, 6)
       .background(.ultraThinMaterial)
 
-      TerminalSurfaceRepresentable(pane: popup.pane, isActive: true)
-        .id(popup.pane.identity)
+      PaneSurface(pane: popup.pane, isActive: true)
     }
     .clipShape(RoundedRectangle(cornerRadius: 8))
     .overlay(

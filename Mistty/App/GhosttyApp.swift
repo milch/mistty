@@ -40,6 +40,7 @@ private let actionCallback: ghostty_runtime_action_cb = { app, target, action in
         let unmanagedView = Unmanaged<TerminalSurfaceView>.fromOpaque(userdata).retain()
         DispatchQueue.main.async {
           let view = unmanagedView.takeRetainedValue()
+          guard !view.isRemoteSurface else { return }
           NotificationCenter.default.post(
             name: .ghosttySetTitle,
             object: nil,
@@ -68,6 +69,7 @@ private let actionCallback: ghostty_runtime_action_cb = { app, target, action in
       let unmanagedView = Unmanaged<TerminalSurfaceView>.fromOpaque(userdata).retain()
       DispatchQueue.main.async {
         let view = unmanagedView.takeRetainedValue()
+        guard !view.isRemoteSurface else { return }
         NotificationCenter.default.post(
           name: .ghosttyRingBell,
           object: nil,
@@ -102,6 +104,7 @@ private let actionCallback: ghostty_runtime_action_cb = { app, target, action in
         let unmanagedView = Unmanaged<TerminalSurfaceView>.fromOpaque(userdata).retain()
         DispatchQueue.main.async {
           let view = unmanagedView.takeRetainedValue()
+          guard !view.isRemoteSurface else { return }
           NotificationCenter.default.post(
             name: .ghosttyPwd,
             object: nil,
@@ -161,6 +164,7 @@ private let actionCallback: ghostty_runtime_action_cb = { app, target, action in
       let unmanagedView = Unmanaged<TerminalSurfaceView>.fromOpaque(userdata).retain()
       DispatchQueue.main.async {
         let view = unmanagedView.takeRetainedValue()
+        guard !view.isRemoteSurface else { return }
         NotificationCenter.default.post(
           name: .ghosttyDesktopNotification,
           object: nil,
@@ -200,7 +204,9 @@ private let readClipboardCallback: ghostty_runtime_read_clipboard_cb = {
     let payload = GhosttyClipboard.payload(
       requested: GhosttyClipboard.strings(mimes, count: mimesLen),
       list: list,
-      pasteboardText: NSPasteboard.general.string(forType: .string))
+      pasteboardText: view.isRemoteSurface
+        ? MainActor.assumeIsolated { TerminalSurfaceView.pasteboard.string(forType: .string) }
+        : NSPasteboard.general.string(forType: .string))
   else { return GHOSTTY_CLIPBOARD_READ_UNAVAILABLE }
   if view.isRemoteSurface {
     ghostty_surface_deny_clipboard_request(surface, state)
@@ -310,6 +316,7 @@ private let closeSurfaceCallback: ghostty_runtime_close_surface_cb = { userdata,
   let unmanagedView = Unmanaged<TerminalSurfaceView>.fromOpaque(userdata).retain()
   DispatchQueue.main.async {
     let view = unmanagedView.takeRetainedValue()
+    guard !view.isRemoteSurface else { return }
     NotificationCenter.default.post(
       name: .ghosttyCloseSurface,
       object: nil,
@@ -460,8 +467,8 @@ final class GhosttyAppManager {
 
     loadConfigLines(GhosttyResolvedConfig.baseLines, into: cfg)
 
-    let misttyConfigPath = FileManager.default.homeDirectoryForCurrentUser
-      .appendingPathComponent(".config/mistty/ghostty.conf").path
+    let misttyConfigPath = MisttyConfig.configURL.deletingLastPathComponent()
+      .appendingPathComponent("ghostty.conf").path
     if FileManager.default.fileExists(atPath: misttyConfigPath) {
       misttyConfigPath.withCString { path in
         ghostty_config_load_file(cfg, path)

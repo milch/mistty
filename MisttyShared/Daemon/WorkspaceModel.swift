@@ -14,7 +14,9 @@ package enum WorkspacePaneUpdate: Sendable {
         case let .attention(attention, session):
             pane.attention = attention
             pane.agentSession = session
-        case let .bell(sequence): pane.bellSequence = sequence
+        case let .bell(sequence):
+            pane.bellSequence = sequence
+            if let sequence { pane.attention.recordBell(sequence: sequence) }
         case let .progress(progress): pane.progress = progress
         case let .title(title): pane.processTitle = title
         case let .directory(directory): pane.currentWorkingDirectory = directory

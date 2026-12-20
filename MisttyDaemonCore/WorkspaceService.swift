@@ -50,7 +50,10 @@ package actor WorkspaceService {
         let snapshot: WorkspaceSnapshot
         switch decision {
         case .initialize, .fresh: snapshot = .empty
-        case .import: snapshot = try importAppKit() ?? .empty
+        case .import:
+            snapshot = try importAppKit() ?? WorkspaceSnapshot(
+                version: WorkspaceSnapshot.currentVersion,
+                windows: [WindowSnapshot(id: 1, sessions: [], activeSessionID: nil)], activeWindowID: 1)
         case .restore:
             guard let saved else { return .refuse }
             snapshot = saved

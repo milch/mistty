@@ -19,6 +19,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     app.delegate = delegate
     UserDefaults.standard.register(defaults: ["NSQuitAlwaysKeepsWindows": true])
     MisttyApp.registerBundledFonts()
+    _ = GhosttyAppManager.shared
     let coordinator = WindowCoordinator(replica: WorkspaceReplica(), config: ConfigStore())
     delegate.coordinator = coordinator
     delegate.windowsStore = coordinator.store
@@ -76,8 +77,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         guard let live = try await Task.detached(operation: { try launcher.connect() }).value else { throw Startup.unavailable }
         welcome = live
       }
-      guard let welcome, let socket = launcher.takeConnection() else { throw Startup.invalid }
+      guard let welcome, let attachment = welcome.attachment,
+            let socket = launcher.takeConnection() else { throw Startup.invalid }
+      coordinator.configure(client, attachment: attachment)
       try await client.attach(welcome: welcome, connection: socket, replica: coordinator.replica)
+      if DaemonMode.fixtureRoot == nil {
+        NotificationService.shared.start(windowsStore: coordinator.store)
+        ClipboardPermissionCoordinator.shared.start(windowsStore: coordinator.store)
+      }
       coordinator.replica.onDisconnect = { [weak self] in self?.resumeDaemon() }
       daemonMenu = DaemonMenu(coordinator: coordinator, delegate: self)
       #if DEBUG
@@ -111,6 +118,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     reconnect = Task {
       defer { reconnect = nil }
       client.disconnect()
+      coordinator.replica.connectionMessage = "Reconnecting to Mistty daemon…"
       for delay in [200, 500, 1000, 2000, 5000] {
         do {
           try await Task.sleep(for: .milliseconds(delay))
@@ -120,32 +128,58 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             return try launcher.connect()
           }.value
           try Task.checkCancellation()
-          guard let live, live.epoch == epoch, let socket = launcher.takeConnection() else { return }
+          guard let live, live.epoch == epoch, let attachment = live.attachment,
+                let socket = launcher.takeConnection() else { throw Startup.unavailable }
+          coordinator.configure(client, attachment: attachment)
           try await client.attach(welcome: live, connection: socket, replica: coordinator.replica)
           welcome = live
           return
         } catch is CancellationError {
           return
         } catch Handshake.Failure.changed {
+          coordinator.replica.connectionMessage = "The daemon changed. Relaunch Mistty to attach."
           return
         } catch Handshake.Failure.incompatible {
+          coordinator.replica.connectionMessage = "Reconnect using a compatible version of Mistty."
           return
         } catch {
           continue
         }
       }
+      coordinator.replica.connectionMessage = "Connection lost. Relaunch Mistty to check your sessions."
     }
   }
 
   #if DEBUG
+    private var copied = false
+
     private func driveFixture(_ action: String, coordinator: WindowCoordinator) {
       if action == "quit" { NSApp.terminate(nil); return }
       if action == "disconnect" { client.disconnect(); return }
       let store = coordinator.store
       let items = NSApp.mainMenu?.items.flatMap { $0.submenu?.items ?? [] } ?? []
+      let session = store.activeWindow?.activeSession
+      let active = session?.activePopup?.pane ?? session?.activeTab?.activePane
+      let surface = active?.surfaceViewIfLoaded
+      let window = surface?.window
       if action == "inspect" {
+        let views = coordinator.replica.state.panes.compactMap { coordinator.resolve($0.identity)?.surfaceViewIfLoaded }
+        let mounted = views.filter { $0.remote != nil && $0.window?.isVisible == true && $0.bounds.width > 0 }
+        let text = surface?.viewportGridSize().flatMap {
+          surface?.readText(startRow: 0, startCol: 0, endRow: $0.rows - 1, endCol: $0.cols - 1)
+        } ?? ""
+        let markers = ["fixture-ready", "fixture-live", "fixture-hidden", "fixture-key", "fixture-paste",
+                       "fixture-ime", "fixture-mouse", "fixture-top", "fixture-bottom"].filter { text.contains($0) }
         let result: [String: Any] = [
           "windows": store.trackedNSWindows.filter { $0.window?.isVisible == true }.map(\.id).sorted(),
+          "mounted": mounted.compactMap { $0.pane?.id }.sorted(),
+          "selected": active?.id ?? -1,
+          "responder": window != nil && window?.firstResponder === surface,
+          "rendered": surface?.layer?.contents != nil,
+          "markers": markers,
+          "copied": copied,
+          "columns": surface?.viewportGridSize()?.cols ?? 0,
+          "font": MisttyConfig.current.fontSize ?? -1,
           "menus": items.map(\.title),
           "attachment": coordinator.replica.isReady ? welcome?.attachment?.uuidString ?? "" : "",
           "panes": coordinator.replica.state.panes.count,
@@ -154,6 +188,43 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         if let data = try? JSONSerialization.data(withJSONObject: result) {
           FileHandle.standardOutput.write(data + Data("\n".utf8))
         }
+      } else if action == "key", let surface, let window, window.firstResponder === surface,
+                let key = NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: [],
+                  timestamp: 0, windowNumber: window.windowNumber, context: nil, characters: "\u{f700}",
+                  charactersIgnoringModifiers: "\u{f700}", isARepeat: false, keyCode: 126) {
+        surface.keyDown(with: key)
+        let point = surface.convert(NSPoint(x: 30, y: 60), to: nil)
+        for type in [NSEvent.EventType.leftMouseDown, .leftMouseUp] {
+          guard let event = NSEvent.mouseEvent(with: type, location: point, modifierFlags: [],
+            timestamp: 0, windowNumber: window.windowNumber, context: nil, eventNumber: 1,
+            clickCount: 1, pressure: 1) else { return }
+          if type == .leftMouseDown { surface.mouseDown(with: event) } else { surface.mouseUp(with: event) }
+        }
+      } else if action == "input", let surface, let window, window.firstResponder === surface {
+        surface.setMarkedText("fixture-ime", selectedRange: NSRange(location: 0, length: 0),
+                              replacementRange: NSRange(location: NSNotFound, length: 0))
+        surface.insertText("fixture-ime\n", replacementRange: NSRange(location: NSNotFound, length: 0))
+        TerminalSurfaceView.pasteboard.clearContents()
+        TerminalSurfaceView.pasteboard.setString("fixture-paste\n", forType: .string)
+        surface.paste(nil)
+      } else if action == "copy", let surface, let item = items.first(where: { $0.title == "Copy" }),
+                let selector = item.action {
+        item.menu?.update()
+        let empty = !surface.validateMenuItem(item)
+        surface.selectAll(nil)
+        item.menu?.update()
+        copied = empty && surface.validateMenuItem(item)
+          && NSApp.sendAction(selector, to: surface, from: item)
+          && TerminalSurfaceView.pasteboard.string(forType: .string)?.contains("fixture-live") == true
+      } else if action == "scroll" {
+        surface?.runBindingAction("scroll_to_top")
+      } else if action == "bottom" {
+        surface?.runBindingAction("scroll_to_bottom")
+      } else if action == "resize" {
+        window?.setContentSize(NSSize(width: 750, height: 500))
+        if let window { NotificationCenter.default.post(name: NSWindow.didChangeScreenNotification, object: window) }
+      } else if action == "reload" {
+        NotificationCenter.default.post(name: .misttyReloadConfig, object: nil)
       } else if action == "close" {
         store.activeWindow.flatMap { store.trackedNSWindow(byId: $0.id) }?.window?.performClose(nil)
       } else if action == "new" || action == "reopen" {
@@ -163,7 +234,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
           with: .keyDown, location: .zero, modifierFlags: modifiers, timestamp: 0,
           windowNumber: 0, context: nil, characters: key, charactersIgnoringModifiers: key,
           isARepeat: false, keyCode: action == "new" ? 45 : 17) {
-          NSApp.sendEvent(event)
+          if store.windows.isEmpty, NSApp.keyWindow != nil {
+            _ = daemonMenu?.handleShortcut(event, hasKeyWindow: false)
+          } else {
+            NSApp.sendEvent(event)
+          }
         }
       } else if ["Split Pane Horizontally", "Reopen Closed Window"].contains(action),
                 let item = items.first(where: { $0.title == action }), let selector = item.action,

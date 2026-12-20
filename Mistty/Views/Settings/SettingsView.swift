@@ -2,6 +2,7 @@ import MisttyShared
 import SwiftUI
 
 struct SettingsView: View {
+  var requestReload: (() -> Void)?
   @State private var config = MisttyConfig.load()
   @State private var saveError: String?
   @State private var pendingSave: Task<Void, Never>?
@@ -259,10 +260,10 @@ struct SettingsView: View {
     pendingSave?.cancel()
     pendingSave = Task { @MainActor in
       try? await Task.sleep(for: .milliseconds(400))
-      if Task.isCancelled { return }
+      if Task.isCancelled || (requestReload != nil && config == MisttyConfig.current) { return }
       do {
         try config.save()
-        try MisttyConfig.reload()
+        if let requestReload { requestReload() } else { try MisttyConfig.reload() }
         saveError = nil
       } catch {
         saveError = describeTOMLParseError(error)

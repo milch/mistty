@@ -50,6 +50,18 @@ extension WindowsStore {
       selected: pane.id, responder: responder, target: attentionFocusAttempt?.paneID)
   }
 
+  private var reviewedTerminal: MisttyPane? {
+    guard attentionFocusAttempt == nil, let app = NSApp, app.isActive,
+          let window = app.keyWindow, window.isKeyWindow, window.isVisible, !window.isMiniaturized,
+          let session = focusedWindow()?.activeSession,
+          let pane = session.activePopup?.pane ?? session.activeTab?.activePane,
+          session.activePopup != nil || viewedPaneID == pane.id,
+          attentionPickerRestoringPaneID != pane.id,
+          let surface = pane.surfaceViewIfLoaded, surface.window === window,
+          window.firstResponder === surface, !surface.isHiddenOrHasHiddenAncestor else { return nil }
+    return pane
+  }
+
   func scheduleAttentionReview() {
     guard !attentionReviewScheduled else { return }
     attentionReviewScheduled = true
@@ -61,7 +73,10 @@ extension WindowsStore {
   }
 
   func reviewFocusedPane() {
-    guard replica == nil else { return }
+    if let replica {
+      replica.review(reviewedTerminal)
+      return
+    }
     guard attentionFocusAttempt == nil else { return }
     let paneID = viewedPaneID
     if let paneID, attentionPickerRestoringPaneID == paneID { return }
@@ -109,6 +124,7 @@ extension WindowsStore {
           return
         }
         NSApp.activate(ignoringOtherApps: true)
+        if window?.isMiniaturized == true { window?.deminiaturize(nil) }
         window?.makeKeyAndOrderFront(nil)
         self.finishAttentionFocus(token: token, pane: pane, window: window)
       }

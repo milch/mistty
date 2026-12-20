@@ -22,6 +22,10 @@ package struct PaneAttention: Codable, Equatable, Sendable {
   package var unread: Bool { agentUnread || oscUnread }
   package var needsAttention: Bool { status == .needsInput || unread }
 
+  package mutating func recordBell(sequence: UInt64) {
+    self.sequence = sequence
+  }
+
   package mutating func apply(_ event: AttentionEvent, viewed: Bool, sequence: UInt64) {
     switch event {
     case let .agent(agent, status):

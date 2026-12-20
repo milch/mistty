@@ -100,6 +100,15 @@ final class NotificationService: NSObject, UNUserNotificationCenterDelegate {
     postBanner(title: title, body: body, paneIdentity: paneIdentity, threadID: threadID)
   }
 
+  func presentDaemonBanner(_ identity: PaneIdentity) {
+    guard MisttyConfig.current.notifications.enabled, let store = windowsStore,
+          let resolved = store.pane(byId: identity.id), resolved.pane.identity == identity,
+          store.viewedPaneID != identity.id, let title = resolved.pane.attention.notificationTitle else { return }
+    requestAuthorizationIfNeeded()
+    postBanner(title: title, body: resolved.pane.attention.notificationBody ?? "",
+               paneIdentity: identity, threadID: String(resolved.session.id))
+  }
+
   private func postBanner(title: String, body: String, paneIdentity: PaneIdentity?, threadID: String?) {
     let content = UNMutableNotificationContent()
     content.title = clampNotificationText(title)

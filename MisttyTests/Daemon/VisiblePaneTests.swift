@@ -1,0 +1,153 @@
+import AppKit
+@testable import Mistty
+import MisttyShared
+import XCTest
+
+final class VisiblePaneTests: HeadlessCLIFixture {
+  @MainActor
+  func testSwitchHideAndReveal() async throws {
+    let paths = try start()
+    try cli(paths, ["window", "create"])
+    var pids: [pid_t] = []
+    for _ in 1...2 {
+      try cli(paths, ["session", "create", "--exec", "sh -c 'stty -echo; echo ready-$$; exec cat'"])
+      let grid = try grid(paths, containing: "ready-")
+      let pid = grid.components(separatedBy: "ready-").last?.prefix(while: { $0.isNumber })
+      pids.append(try XCTUnwrap(pid.flatMap { pid_t($0) }))
+    }
+    let launcher = DaemonLauncher(fixtureRoot: paths.directory, helper: URL(filePath: "/dev/null"), role: .gui)
+    let welcome = try XCTUnwrap(launcher.connect())
+    let replica = WorkspaceReplica()
+    let client = DaemonClient()
+    defer { client.disconnect() }
+    var subscribed: Set<PaneIdentity> = []
+    var reportsWhileUnfocused = 0
+    replica.onShow = { pane in
+      subscribed.insert(pane)
+      return { subscribed.remove(pane) }
+    }
+    replica.onFocus = { _, _ in reportsWhileUnfocused += 1 }
+    replica.onChange = { [weak replica] state in
+      replica?.setVisible(state.windows.flatMap(\.visiblePanes))
+    }
+    try await client.attach(welcome: welcome, connection: XCTUnwrap(launcher.takeConnection()), replica: replica)
+    let initial = replica.state.panes.map(\.identity)
+    let visible = try XCTUnwrap(replica.state.activePane?.identity)
+    let hidden = try XCTUnwrap(initial.first { $0 != visible })
+    XCTAssertEqual(subscribed, [visible])
+    let expectedText = "written-while-hidden"
+    try cli(paths, ["pane", "run-command", expectedText, "--pane", String(hidden.id)])
+    try await replica.send(.focusPane(hidden))
+    let copyText = try grid(paths, containing: expectedText)
+      .split(separator: "\n").first { $0.contains(expectedText) }.map(String.init)
+    let spawnsOnReveal = Set(replica.state.panes.map(\.identity)).subtracting(initial).count
+    XCTAssertEqual(spawnsOnReveal, 0)
+    XCTAssertTrue(pids.allSatisfy { $0 > 0 && kill($0, 0) == 0 })
+    XCTAssertEqual(subscribed, [hidden])
+    XCTAssertEqual(replica.state.activePane?.identity, hidden)
+    let store = WindowsStore(replica: replica)
+    store.project(replica.state)
+    store.reviewFocusedPane()
+    XCTAssertEqual(reportsWhileUnfocused, 0)
+    XCTAssertEqual(copyText, expectedText)
+    replica.disconnect()
+    XCTAssertTrue(subscribed.isEmpty)
+  }
+
+  @MainActor
+  func testOnlyCurrentReadyReviewClearsBell() async throws {
+    let paths = try start()
+    try cli(paths, ["window", "create"])
+    try cli(paths, ["session", "create", "--exec", #"sh -c 'printf "\a"; echo loaded; exec cat'"#])
+    _ = try grid(paths, containing: "loaded")
+    let launcher = DaemonLauncher(fixtureRoot: paths.directory, helper: URL(filePath: "/dev/null"), role: .gui)
+    let welcome = try XCTUnwrap(launcher.connect())
+    let replica = WorkspaceReplica()
+    let client = DaemonClient()
+    try await client.attach(welcome: welcome, connection: XCTUnwrap(launcher.takeConnection()), replica: replica)
+    let watchdog = Task {
+      try await Task.sleep(for: .seconds(5))
+      client.disconnect()
+    }
+    defer { watchdog.cancel(); client.disconnect() }
+    let pane = try XCTUnwrap(replica.state.activePane?.identity)
+    let stream = try await client.subscribe(pane)
+    for try await frame in stream {
+      if case .snapshotEnd(let token) = frame.kind {
+        let attachment = try XCTUnwrap(welcome.attachment)
+        XCTAssertTrue(client.send(PaneFrame(cursor: frame.cursor, kind: .ready(attachment: attachment, token: token))))
+        try await client.flushReady()
+        break
+      }
+    }
+    client.reportFocus(pane, through: 0)
+    try await replica.send(.setSidebar(window: 1, visible: false))
+    let displayed = try XCTUnwrap(replica.state.activePane)
+    XCTAssertNotNil(displayed.bellSequence)
+    XCTAssertGreaterThan(displayed.attention.sequence, 0)
+    client.reportFocus(pane, through: displayed.attention.sequence)
+    try await replica.send(.setSidebar(window: 1, visible: true))
+    XCTAssertNil(replica.state.activePane?.bellSequence)
+  }
+
+  @MainActor
+  func testSplitZoomAndPopup() async throws {
+    let home = URL(filePath: "/private/tmp")
+    let model = WorkspaceModel(home: home)
+    try model.generated(.createWindow())
+    try model.generated(.createSession(window: 1, name: "test", directory: home))
+    let first = try XCTUnwrap(model.state.activePane?.identity)
+    try model.generated(.split(first, .horizontal))
+    let second = try XCTUnwrap(model.state.activePane?.identity)
+    func visible() -> [PaneIdentity] { model.state.windows.flatMap(\.visiblePanes) }
+    XCTAssertEqual(visible(), [first, second])
+    try model.generated(.toggleZoom(second))
+    XCTAssertEqual(visible(), [second])
+    try model.generated(.openPopup(session: 1, definition: .init(name: "cat", command: "/bin/cat")))
+    let overlay = try XCTUnwrap(model.state.activeSession?.activePopup)
+    XCTAssertEqual(visible(), [second, overlay.pane.identity])
+    try model.generated(.hidePopup(overlay.id))
+    try model.generated(.toggleZoom(second))
+    XCTAssertEqual(visible(), [first, second])
+  }
+
+  @MainActor
+  func testHiddenPaneRejectsClipboardAndLatePrompt() async throws {
+    let attachment = UUID()
+    let pane = PaneIdentity(id: 1)
+    let process = try JSONDecoder().decode(ClipboardProcess.self, from: Data(
+      #"{"pid":21,"group":21,"seconds":42,"microseconds":1,"executable":"fixture"}"#.utf8))
+    var visible = true
+    var completion: ((DaemonClient.Clipboard.Choice) -> Void)?
+    var replies: [ClipboardDecision] = []
+    let clipboard = DaemonClient.Clipboard(attachment: attachment, config: { MisttyConfig() },
+      visible: { $0 == pane && visible },
+      read: { XCTFail("Stale read"); return nil }, write: { _ in XCTFail("Stale write") },
+      prompt: { _, finish in completion = finish; return nil }, reply: { replies.append($0.decision) })
+    func request(_ operation: ClipboardRequest.Operation) -> ClipboardRequest.Key {
+      let request = ClipboardRequest(attachment: attachment, pane: pane, session: 1,
+                                     process: process, operation: operation)
+      clipboard.receive(.request(request))
+      return request.key
+    }
+    let read = request(.read(text: true, list: false))
+    let write = request(.write(Data("private".utf8)))
+    visible = false
+    clipboard.hide(pane)
+    try XCTUnwrap(completion)(.allowSession)
+    clipboard.receive(.finished(read, accepted: true))
+    clipboard.receive(.finished(write, accepted: true))
+    _ = request(.write(Data("hidden".utf8)))
+    XCTAssertEqual(replies.suffix(2), [.deny, .deny])
+  }
+
+  @MainActor
+  func testMalformedSnapshotCanReattach() async throws {
+    let replica = WorkspaceReplica()
+    let bad = WorkspaceChange(revision: 1, commandID: UUID(), state: WorkspaceState())
+    XCTAssertThrowsError(try replica.attach(bad) { _ in true })
+    XCTAssertFalse(replica.isAttached)
+    try replica.attach(WorkspaceChange(revision: 1, commandID: nil, state: WorkspaceState())) { _ in true }
+    XCTAssertTrue(replica.isReady)
+  }
+}

@@ -101,7 +101,7 @@ def survival(force):
             status = call("daemon", "status")
             daemon = int(re.search(r"pid (\d+)", status)[1])
             require(os.getsid(daemon) == daemon, "daemon session")
-            call("window", "create")
+            require(fixture.inspect()["windows"] == [1], "First GUI window")
             call("session", "create", "--exec", "/bin/cat")
             pane = json.loads(call("pane", "active"))
             job, = children(daemon)
@@ -126,6 +126,7 @@ def workspace():
     fixture = Fixture()
     try:
         fixture.prepare()
+        fixture.call("daemon", "start")
         with fixture.gui() as pid:
             state = fixture.inspect()
             require(state["windows"] == [], "Empty attachment")
@@ -135,9 +136,12 @@ def workspace():
             fixture.action("new")
             wait_for(lambda: fixture.inspect()["windows"] == [1], "New Window via Cmd+N")
             fixture.call("session", "create", "--exec", "/bin/cat")
-            wait_for(lambda: fixture.inspect()["panes"] == 1, "CLI to GUI")
-            fixture.action("Split Pane Horizontally")
-            wait_for(lambda: fixture.inspect()["panes"] == 2, "Split via menu")
+            wait_for(lambda: fixture.inspect()["mounted"] == [1], "CLI to GUI")
+            if fixture.inspect()["key"] == 1:
+                fixture.action("Split Pane Horizontally")
+            else:
+                fixture.call("pane", "create", "--tab", "1", "--direction", "horizontal")
+            wait_for(lambda: fixture.inspect()["mounted"] == [1, 2], "Both halves of split")
             daemon = int(re.search(r"pid (\d+)", fixture.call("daemon", "status"))[1])
             require(not set(children(pid)) - {daemon}, "Frontend must not launch jobs")
             require(len(children(daemon)) == 2, "Two daemon jobs")
@@ -165,7 +169,86 @@ def workspace():
         fixture.cleanup()
 
 
+def native():
+    fixture = Fixture()
+    try:
+        fixture.prepare()
+        call = fixture.call
+        with fixture.gui():
+            require(fixture.inspect()["windows"] == [1], "First enable empty window")
+            call("session", "create", "--exec", "sh -c 'stty -echo; echo fixture-ready; cat'")
+
+            def shown(marker):
+                return marker in fixture.inspect()["markers"]
+
+            wait_for(lambda: shown("fixture-ready"), "Native snapshot")
+            wait_for(lambda: fixture.inspect()["rendered"], "Metal contents")
+            ready = fixture.inspect()
+            require(ready["mounted"] == [1] and ready["responder"], "Mounted remote responder")
+            call("pane", "run-command", "fixture-live")
+            wait_for(lambda: shown("fixture-live"), "CLI live output")
+            fixture.action("input")
+            wait_for(lambda: shown("fixture-ime") and shown("fixture-paste"), "IME and named-board paste")
+            fixture.action("copy")
+            wait_for(lambda: fixture.inspect()["copied"], "Copy action and selection validation")
+            fixture.action("resize")
+            wait_for(lambda: 0 < fixture.inspect()["columns"] < ready["columns"], "Display resize")
+
+            fixture.config.write_text("font_size=15\n[daemon]\nenabled=true\n")
+            call("config", "reload")
+            wait_for(lambda: fixture.inspect()["font"] == 15, "CLI reload")
+            fixture.config.write_text("font_size=13\n[daemon]\nenabled=true\n")
+            fixture.action("reload")
+            wait_for(lambda: fixture.inspect()["font"] == 13, "GUI reload")
+
+            call("tab", "create", "--session", "1", "--exec", "/bin/cat")
+            wait_for(lambda: fixture.inspect()["mounted"] == [2], "Only selected tab mounted")
+            call("pane", "run-command", "fixture-hidden", "--pane", "1")
+            call("pane", "focus", "1")
+            wait_for(lambda: shown("fixture-hidden"), "Hidden write on fresh snapshot")
+            require(fixture.inspect()["mounted"] == [1], "Reveal original pane")
+            call("popup", "open", "--exec", "/bin/cat")
+            wait_for(lambda: fixture.inspect()["mounted"] == [1, 3], "Popup mounted above terminal")
+            popup = fixture.inspect()
+            require(popup["selected"] == 3 and popup["responder"], "Popup receives focus")
+            call("popup", "close", "1")
+            wait_for(lambda: fixture.inspect()["mounted"] == [1] and fixture.inspect()["responder"],
+                     "Popup dismissed")
+            call("pane", "run-command", "fixture-top" + "\nline" * 90 + "\nfixture-bottom")
+            wait_for(lambda: shown("fixture-bottom"), "Scrolled live grid")
+            fixture.action("scroll")
+            wait_for(lambda: shown("fixture-top"), "Scroll to top")
+            wait_for(lambda: "fixture-top" in call("pane", "get-text"), "CLI scrolled viewport")
+            fixture.action("bottom")
+            wait_for(lambda: "fixture-bottom" in call("pane", "get-text"), "CLI live grid")
+            fixture.action("disconnect")
+            wait_for(lambda: fixture.inspect()["attachment"] not in ("", ready["attachment"])
+                     and shown("fixture-bottom"), "Reconnect snapshot")
+        with fixture.gui():
+            wait_for(lambda: shown("fixture-bottom"), "Reattached native output")
+            program = r"""
+                $| = 1;
+                system("/bin/stty", "raw", "-echo") == 0 or die;
+                print "\e[?1h\e[?1000h\e[?1006hfixture-ready";
+                my $got = "";
+                while (length($got) < 100 && sysread(STDIN, $got, 1, length($got))) {
+                    if ($got =~ /^\eOA\e\[<0;\d+;\d+M\e\[<0;\d+;\d+m$/) {
+                        print "fixture-key fixture-mouse";
+                        sleep 20;
+                    }
+                }
+            """
+            call("tab", "create", "--session", "1", "--exec", f"/usr/bin/perl -e '{program}'")
+            wait_for(lambda: fixture.inspect()["mounted"] == [4] and shown("fixture-ready"), "Input modes")
+            fixture.action("key")
+            wait_for(lambda: shown("fixture-key") and shown("fixture-mouse"), "Cursor and mouse modes")
+        print("PASS native render, input, copy, resize, reload, hidden writes, popup, viewport and reconnect")
+    finally:
+        fixture.cleanup()
+
+
 if __name__ == "__main__":
+    native()
     workspace()
     survival(False)
     survival(True)

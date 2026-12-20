@@ -17,3 +17,19 @@ struct TerminalSurfaceRepresentable: NSViewRepresentable {
     nsView.isActive = isActive
   }
 }
+
+struct PaneSurface: View {
+  let pane: MisttyPane
+  let isActive: Bool
+  var onSelect: (() -> Void)?
+
+  var body: some View {
+    TerminalSurfaceRepresentable(pane: pane, isActive: isActive, onSelect: onSelect)
+      .id(pane.remoteCursor?.generation ?? pane.identity.instance)
+      .overlay {
+        if let message = pane.connectionMessage {
+          Text(message).padding().background(.regularMaterial, in: RoundedRectangle(cornerRadius: 8))
+        }
+      }
+  }
+}

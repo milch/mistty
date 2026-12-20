@@ -34,30 +34,27 @@ enum MisttyMain {
         guard fixture, let root = DaemonMode.fixtureRoot,
           Bundle.main.bundleURL.path.hasPrefix(root + "/")
         else { exit(EX_USAGE) }
-        AppDelegate.runDaemon()
-        return
+        guard DaemonMode.enabled || FileManager.default.fileExists(atPath: DaemonPaths.server.gui)
+        else { exit(EX_USAGE) }
       }
     #endif
-    if DaemonMode.enabled {
-      _ = NSApplication.shared
-      let alert = NSAlert()
-      alert.messageText = "Daemon windows are in development"
-      alert.informativeText = "Use mistty-cli for headless sessions. To use direct windows, disable daemon mode after ending any daemon sessions."
-      alert.runModal()
+    if DaemonMode.enabled || FileManager.default.fileExists(atPath: DaemonPaths.server.gui) {
+      AppDelegate.runDaemon()
       return
     }
     do {
       directOwner = try SocketOwner.acquire(paths: .server)
     } catch {
+      if (error as? POSIXError)?.code.rawValue == EWOULDBLOCK
+        || FileManager.default.fileExists(atPath: DaemonPaths.server.gui) {
+        AppDelegate.runDaemon()
+        return
+      }
       _ = NSApplication.shared
       reportListenerFailure(error)
       let existing = UnixSocket.connect(path: DaemonPaths.server.cli, nonBlocking: true)
       if existing >= 0 {
         close(existing)
-        return
-      }
-      if (error as? POSIXError)?.code.rawValue == EWOULDBLOCK
-        || FileManager.default.fileExists(atPath: DaemonPaths.server.gui) {
         return
       }
     }

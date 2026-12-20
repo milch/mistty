@@ -55,19 +55,23 @@ final class DaemonMenu: NSObject, NSMenuItemValidation {
     windows.addItem(withTitle: "Bring All to Front", action: #selector(NSApplication.arrangeInFront(_:)), keyEquivalent: "")
     NSApp.windowsMenu = windows
     NSApp.mainMenu = main
-    windowMonitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { [weak coordinator] event in
-      guard let coordinator, coordinator.replica.isReady, NSApp.modalWindow == nil else { return event }
-      let shortcuts = coordinator.config.config.shortcuts
-      if NSApp.keyWindow == nil && shortcuts.chords(for: .reopenClosedWindow).contains(where: { $0.matches(event) }) {
-        NotificationCenter.default.post(name: .misttyReopenClosedWindow, object: nil)
-        return nil
-      }
-      guard event.modifierFlags.intersection([.command, .option, .shift, .control]) == .command,
-            event.charactersIgnoringModifiers?.lowercased() == "n",
-            NSApp.keyWindow == nil || shortcuts.action(matching: Chord("cmd+n")!) == nil else { return event }
-      coordinator.newWindow()
-      return nil
+    windowMonitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { [weak self] event in
+      self?.handleShortcut(event, hasKeyWindow: NSApp.keyWindow != nil) == true ? nil : event
     }
+  }
+
+  func handleShortcut(_ event: NSEvent, hasKeyWindow: Bool) -> Bool {
+    guard coordinator.replica.isReady, NSApp.modalWindow == nil else { return false }
+    let shortcuts = coordinator.config.config.shortcuts
+    if !hasKeyWindow && shortcuts.chords(for: .reopenClosedWindow).contains(where: { $0.matches(event) }) {
+      NotificationCenter.default.post(name: .misttyReopenClosedWindow, object: nil)
+      return true
+    }
+    guard event.modifierFlags.intersection([.command, .option, .shift, .control]) == .command,
+          event.charactersIgnoringModifiers?.lowercased() == "n",
+          !hasKeyWindow || shortcuts.action(matching: Chord("cmd+n")!) == nil else { return false }
+    coordinator.newWindow()
+    return true
   }
 
   @objc private func reload() {
@@ -92,7 +96,9 @@ final class DaemonMenu: NSObject, NSMenuItemValidation {
 
   @objc private func openSettings() {
     if settings == nil {
-      let window = NSWindow(contentViewController: NSHostingController(rootView: SettingsView()))
+      let window = NSWindow(contentViewController: NSHostingController(rootView: SettingsView {
+        NotificationCenter.default.post(name: .misttyReloadConfig, object: nil)
+      }))
       window.title = "Settings"
       window.isRestorable = false
       window.isReleasedWhenClosed = false

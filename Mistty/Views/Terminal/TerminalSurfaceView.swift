@@ -164,13 +164,13 @@ final class TerminalSurfaceView: NSView {
   }
 
   init?(
-    remoteApp: ghostty_app_t, frame: NSRect, scale: CGFloat, snapshot: SnapshotCut,
+    remoteApp: ghostty_app_t, frame: NSRect, scale: CGFloat, snapshot: SnapshotCut, ui: UIConfig = UIConfig(),
     write: @escaping @MainActor (Data) -> Void, geometry: @escaping @MainActor (GridSize) -> Void
   ) {
     isRemoteSurface = true
-    configuredPaddingX = Self.ghosttyDefaultPadding
-    configuredPaddingY = Self.ghosttyDefaultPadding
-    configuredPaddingBalance = false
+    configuredPaddingX = CGFloat(ui.contentPaddingX?.first ?? Int(Self.ghosttyDefaultPadding))
+    configuredPaddingY = CGFloat(ui.contentPaddingY?.first ?? Int(Self.ghosttyDefaultPadding))
+    configuredPaddingBalance = ui.contentPaddingBalance ?? false
     super.init(frame: frame)
     wantsLayer = true
     var config = ghostty_surface_config_new()
@@ -187,6 +187,7 @@ final class TerminalSurfaceView: NSView {
                           pixelWidth: proposal.width_px, pixelHeight: proposal.height_px))
       }
     ) else { return nil }
+    observeScreenChanges()
     remote = native
     surface = native.surface
     let grid = ghostty_surface_size(native.surface)
@@ -214,31 +215,7 @@ final class TerminalSurfaceView: NSView {
     super.init(frame: frame)
     wantsLayer = true
 
-    // Catch screen changes that don't fire `viewDidChangeBackingProperties`.
-    // AppKit can miss the latter on sleep/wake with a display swap, or when a
-    // window migrates between monitors with the same point dimensions but a
-    // different backing scale. See ghostty-org/ghostty#2731. The handler
-    // re-runs the backing-properties path which is what actually pushes the
-    // new scale to libghostty and the CA layer.
-    //
-    // `[weak self]` is load-bearing — the older `addObserver(self, selector:…)`
-    // form pinned the view strongly, kept the pane alive, kept the libghostty
-    // surface (renderer thread + IOSurfaces) alive forever.
-    screenChangeObserver = NotificationCenter.default.addObserver(
-      forName: NSWindow.didChangeScreenNotification,
-      object: nil,
-      queue: .main
-    ) { [weak self] note in
-      // Extract the `NSWindow` here (where `note` is in scope) — `Notification`
-      // isn't `Sendable`, so we can't smuggle it into the main-actor hop.
-      let object = note.object as? NSWindow
-      MainActor.assumeIsolated {
-        guard let self, let window = self.window, object == window else { return }
-        DispatchQueue.main.async { [weak self] in
-          self?.viewDidChangeBackingProperties()
-        }
-      }
-    }
+    observeScreenChanges()
 
     if Self.skipSurfaceCreation {
       return
@@ -379,9 +356,16 @@ final class TerminalSurfaceView: NSView {
     removeFromSuperview()
   }
 
+  var scrolledViewport: String? {
+    let sb = scrollbarState
+    guard sb.total > sb.len, sb.offset < sb.total - sb.len,
+          let grid = viewportGridSize() else { return nil }
+    return readText(startRow: 0, startCol: 0, endRow: grid.rows - 1, endCol: grid.cols - 1)
+  }
+
   // MARK: - Responder
 
-  override var acceptsFirstResponder: Bool { true }
+  override var acceptsFirstResponder: Bool { !isRemoteSurface || remote != nil }
 
   override func becomeFirstResponder() -> Bool {
     if let surface { ghostty_surface_set_focus(surface, true) }
@@ -466,6 +450,34 @@ final class TerminalSurfaceView: NSView {
 
   // MARK: - Layout
 
+  private func observeScreenChanges() {
+    // Catch screen changes that don't fire `viewDidChangeBackingProperties`.
+    // AppKit can miss the latter on sleep/wake with a display swap, or when a
+    // window migrates between monitors with the same point dimensions but a
+    // different backing scale. See ghostty-org/ghostty#2731. The handler
+    // re-runs the backing-properties path which is what actually pushes the
+    // new scale to libghostty and the CA layer.
+    //
+    // `[weak self]` is load-bearing — the older `addObserver(self, selector:…)`
+    // form pinned the view strongly, kept the pane alive, kept the libghostty
+    // surface (renderer thread + IOSurfaces) alive forever.
+    screenChangeObserver = NotificationCenter.default.addObserver(
+      forName: NSWindow.didChangeScreenNotification,
+      object: nil,
+      queue: .main
+    ) { [weak self] note in
+      // Extract the `NSWindow` here (where `note` is in scope) — `Notification`
+      // isn't `Sendable`, so we can't smuggle it into the main-actor hop.
+      let object = note.object as? NSWindow
+      MainActor.assumeIsolated {
+        guard let self, let window = self.window, object == window else { return }
+        DispatchQueue.main.async { [weak self] in
+          self?.viewDidChangeBackingProperties()
+        }
+      }
+    }
+  }
+
   override func setFrameSize(_ newSize: NSSize) {
     super.setFrameSize(newSize)
     guard let surface, let window else { return }
@@ -481,14 +493,16 @@ final class TerminalSurfaceView: NSView {
     NotificationCenter.default.post(name: AttentionFocus.terminalFocusChanged, object: self)
     guard window != nil else { return }
     setFrameSize(frame.size)
-    if isActive, let window, !AttentionFocus.hasTextResponder(in: window) {
+    if isActive, acceptsFirstResponder, let window, !AttentionFocus.hasTextResponder(in: window) {
       window.makeFirstResponder(self)
     }
     // Register drag types only once the view is attached to a window.
     // Calling this from `init` deadlocks unit tests by waking AppKit's
     // global pasteboard / drag machinery before the test runloop is ready;
     // doing it here defers it until the surface is actually live.
-    if remote == nil { registerForDraggedTypes(Self.acceptedDragTypes) }
+    if !isRemoteSurface || (pane != nil && remote != nil && DaemonMode.fixtureRoot == nil) {
+      registerForDraggedTypes(Self.acceptedDragTypes)
+    }
   }
 
   /// Propagate system light/dark switches to libghostty. The app-level
@@ -600,16 +614,31 @@ final class TerminalSurfaceView: NSView {
     return true
   }
 
+  static let pasteboard: NSPasteboard = {
+    #if DEBUG
+      if DaemonMode.fixtureRoot != nil { return .withUniqueName() }
+    #endif
+    return .general
+  }()
+
   private func copyRemoteSelection() -> Bool {
     guard let remote else { return false }
     return remote.copySelection { text in
-      NSPasteboard.general.clearContents()
-      NSPasteboard.general.setString(text, forType: .string)
+      Self.pasteboard.clearContents()
+      Self.pasteboard.setString(text, forType: .string)
     }
   }
 
   @objc func copy(_ sender: Any?) {
     runBindingAction("copy_to_clipboard")
+  }
+
+  @objc func paste(_ sender: Any?) {
+    runBindingAction("paste_from_clipboard")
+  }
+
+  override func selectAll(_ sender: Any?) {
+    runBindingAction("select_all")
   }
 
   override func keyDown(with event: NSEvent) {
@@ -860,7 +889,7 @@ final class TerminalSurfaceView: NSView {
     var y = event.scrollingDeltaY
     let precision = event.hasPreciseScrollingDeltas
     if precision {
-      let mult = remote == nil ? MisttyConfig.current.scrollMultiplier : 1
+      let mult = pane != nil ? MisttyConfig.current.scrollMultiplier : 1
       x *= mult
       y *= mult
     }

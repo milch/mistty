@@ -192,6 +192,7 @@ final class DaemonClient {
 
     func unsubscribe(_ pane: PaneIdentity) {
         guard let inbox = inboxes.removeValue(forKey: pane) else { return }
+        clipboard?.hide(pane)
         inbox.waiting?.resume(returning: nil)
         inbox.waiting = nil
         buffered -= inbox.cost
@@ -433,12 +434,14 @@ extension DaemonClient {
         private var pending: [UUID: Pending] = [:]
         private var connected = true
         private let config: () -> MisttyConfig
+        private let visible: (PaneIdentity) -> Bool
         private let read: () -> String?
         private let write: (String) -> Void
         private let prompt: Prompt
         private let reply: (ClipboardReply) -> Void
 
         init(attachment: UUID, config: @escaping () -> MisttyConfig = { MisttyConfig.current },
+             visible: @escaping (PaneIdentity) -> Bool = { _ in true },
              read: @escaping () -> String? = { NSPasteboard.general.string(forType: .string) },
              write: @escaping (String) -> Void = {
                  NSPasteboard.general.clearContents()
@@ -447,6 +450,7 @@ extension DaemonClient {
              prompt: @escaping Prompt, reply: @escaping (ClipboardReply) -> Void) {
             self.attachment = attachment
             self.config = config
+            self.visible = visible
             self.read = read
             self.write = write
             self.prompt = prompt
@@ -455,7 +459,7 @@ extension DaemonClient {
 
         convenience init(attachment: UUID, window: @escaping (PaneIdentity) -> NSWindow?,
                          reply: @escaping (ClipboardReply) -> Void) {
-            self.init(attachment: attachment, prompt: { request, complete in
+            self.init(attachment: attachment, visible: { window($0) != nil }, prompt: { request, complete in
                 guard let target = window(request.key.pane), target.attachedSheet == nil else {
                     complete(.denyOnce)
                     return nil
@@ -471,7 +475,7 @@ extension DaemonClient {
             case .request(let request):
                 let key = request.key
                 guard key.attachment == attachment, pending[key.id] == nil else { return }
-                guard pending.count < 32 else { reply(ClipboardReply(request, .deny)); return }
+                guard visible(key.pane), pending.count < 32 else { reply(ClipboardReply(request, .deny)); return }
                 pending[key.id] = Pending(request: request)
                 if case .write(let bytes) = request.operation {
                     answer(request, bytes.count <= ClipboardRequest.maxBytes ? .allowOnce : .denyOnce)
@@ -505,6 +509,7 @@ extension DaemonClient {
         private func answer(_ request: ClipboardRequest, _ choice: Choice) {
             let id = request.key.id
             guard connected, let item = pending[id], item.choice == nil else { return }
+            let choice = visible(request.key.pane) ? choice : .denyOnce
             pending[id]?.choice = choice
             let persistence: ClipboardDecision.Persistence
             switch choice {
@@ -534,11 +539,18 @@ extension DaemonClient {
         private func finish(_ key: ClipboardRequest.Key, accepted: Bool) {
             guard pending[key.id]?.request.key == key, let item = pending.removeValue(forKey: key.id) else { return }
             if let sheet = item.sheet { sheet.sheetParent?.endSheet(sheet) }
-            guard accepted, let choice = item.choice else { return }
+            guard accepted, visible(key.pane), let choice = item.choice else { return }
             let result = coordinator.applyChoice(choice, executable: key.process.executable, sessionID: key.session)
             if let rule = result.persist { coordinator.persist(rule) }
             if case .write(let bytes) = item.request.operation, result.allowed {
                 write(String(decoding: bytes, as: UTF8.self))
+            }
+        }
+
+        func hide(_ pane: PaneIdentity) {
+            for item in pending.values where item.request.key.pane == pane {
+                finish(item.request.key, accepted: false)
+                if item.choice == nil { reply(ClipboardReply(item.request, .deny)) }
             }
         }
 

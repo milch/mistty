@@ -12,10 +12,41 @@ final class WorkspaceReplica {
     private(set) var state = WorkspaceState()
     private(set) var revision: UInt64 = 0
     private(set) var isReady = false
+    var connectionMessage = "Connecting to Mistty daemon…"
     var isAttached: Bool { write != nil }
     var onChange: ((WorkspaceState) -> Void)?
     var onDisconnect: (() -> Void)?
     var onBanner: ((PaneIdentity) -> Void)?
+
+    var onShow: ((PaneIdentity) -> (() -> Void)?)?
+    var onFocus: ((PaneIdentity?, UInt64) -> Void)?
+    private var subscriptions: [PaneIdentity: () -> Void] = [:]
+    private var focus: (pane: PaneIdentity, sequence: UInt64)?
+
+    func setVisible(_ panes: [PaneIdentity]) {
+        let next = isReady ? Set(panes) : []
+        if let focus, !next.contains(focus.pane) { review(nil) }
+        for pane in subscriptions.keys where !next.contains(pane) {
+            subscriptions.removeValue(forKey: pane)?()
+        }
+        for pane in panes where next.contains(pane) && subscriptions[pane] == nil {
+            subscriptions[pane] = onShow?(pane)
+        }
+    }
+
+    func review(_ pane: MisttyPane?) {
+        guard isReady, let pane, subscriptions[pane.identity] != nil,
+              pane.surfaceViewIfLoaded?.remote != nil else {
+            guard focus != nil else { return }
+            focus = nil
+            onFocus?(nil, 0)
+            return
+        }
+        let sequence = pane.attention.sequence
+        guard focus?.pane != pane.identity || focus?.sequence != sequence else { return }
+        focus = (pane.identity, sequence)
+        onFocus?(pane.identity, sequence)
+    }
 
     private var write: ((GUIControl) -> Bool)?
     private var queue: [Pending] = []
@@ -31,7 +62,11 @@ final class WorkspaceReplica {
     func attach(_ snapshot: WorkspaceChange, write: @escaping (GUIControl) -> Bool) throws {
         guard self.write == nil else { throw POSIXError(.EISCONN) }
         self.write = write
-        try replace(snapshot)
+        do { try replace(snapshot) }
+        catch {
+            self.write = nil
+            throw error
+        }
     }
 
     func replace(_ snapshot: WorkspaceChange) throws {
@@ -79,6 +114,7 @@ final class WorkspaceReplica {
 
     private func resync(_ error: Error) throws {
         isReady = false
+        setVisible([])
         failPending(error)
         guard write?(.resync) == true else { throw POSIXError(.ECONNRESET) }
     }
@@ -114,8 +150,19 @@ final class WorkspaceReplica {
     func disconnect() {
         guard write != nil else { return }
         write = nil
+        connectionMessage = "Disconnected from Mistty daemon"
         isReady = false
+        setVisible([])
         failPending(POSIXError(.ECONNRESET))
         onDisconnect?()
+    }
+}
+
+extension WorkspaceWindow {
+    var visiblePanes: [PaneIdentity] {
+        guard let session = activeSession, let tab = session.activeTab else { return [] }
+        var panes = tab.panes.filter { tab.zoomedPaneID == nil || $0.id == tab.zoomedPaneID }.map(\.identity)
+        if let popup = session.activePopup { panes.append(popup.pane.identity) }
+        return panes
     }
 }

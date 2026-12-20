@@ -340,7 +340,7 @@ struct ContentView: View {
               if let zoomedPane = tab.zoomedPane {
                 PaneView(
                   pane: zoomedPane,
-                  isActive: true,
+                  isActive: windowsStore.replica == nil || session.activePopup == nil,
                   isWindowModeActive: tab.isWindowModeActive,
                   isZoomed: true,
                   copyModeState: (zoomedPane.id == tab.activePane?.id) ? zoomedPane.copyModeState : nil,
@@ -359,7 +359,7 @@ struct ContentView: View {
                 PaneLayoutView(
                   node: tab.layout.root,
                   tab: tab,
-                  activePane: tab.activePane,
+                  activePane: windowsStore.replica == nil || session.activePopup == nil ? tab.activePane : nil,
                   isWindowModeActive: tab.isWindowModeActive,
                   windowModeState: tab.windowModeState,
                   joinPickTabNames: joinPickTabNames,

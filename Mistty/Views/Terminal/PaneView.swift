@@ -15,8 +15,7 @@ struct PaneView: View {
   @State private var isHovering = false
 
   var body: some View {
-    TerminalSurfaceRepresentable(pane: pane, isActive: isActive, onSelect: onSelect)
-      .id(pane.identity)
+    PaneSurface(pane: pane, isActive: isActive, onSelect: onSelect)
       .overlay(alignment: .topTrailing) {
         if isHovering, let onClose {
           Button(action: onClose) {
