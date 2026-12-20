@@ -6,9 +6,9 @@ import os
 
 struct RegistryProbe {
     let root: URL
-    private var bundle: URL { root.appendingPathComponent("Fixture.app") }
+    var bundle: URL { root.appendingPathComponent("Fixture.app") }
 
-    private func launcher(login: Bool = false, agent: String? = nil) -> JobLauncher {
+    func launcher(login: Bool = false, agent: String? = nil) -> JobLauncher {
         JobLauncher(paths: DaemonPaths(fixtureRoot: root.path, dev: true), home: root,
                     name: "fixture", shell: login ? "/bin/zsh" : "/bin/sh", temp: root.path,
                     session: ["PROJECT_SENTINEL": "ignored", "PATH": "/project/bin",
@@ -208,15 +208,15 @@ struct RegistryProbe {
         checks["closed"] = await service.worker(original) == nil && worker.foregroundGroup() == -1
             && job.foregroundGroup() == -1
         let before = await service.revision
-        try FileManager.default.removeItem(at: second)
+        guard chmod(second.path, 0) == 0 else { throw POSIXError(.EACCES) }
         do {
             _ = try await service.generated(.reopenWindow)
-        } catch let error as POSIXError where error.code == .ENOENT {
+        } catch let error as POSIXError where error.code == .EACCES {
             let empty = await service.state.windows.isEmpty
             checks["released"] = await service.workerCount == 0
             checks["rollback"] = await service.revision == before && empty
         }
-        try FileManager.default.createDirectory(at: second, withIntermediateDirectories: false)
+        guard chmod(second.path, 0o700) == 0 else { throw POSIXError(.EACCES) }
         let reopened = try await send(.reopenWindow)
         guard let replacement = reopened.activePane?.identity, let new = await service.worker(replacement)
         else { throw WorkspaceError.notFound }

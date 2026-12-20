@@ -389,29 +389,7 @@ struct MisttyConfig: Sendable, Equatable {
     if let ghosttyTable = table["ghostty"]?.table {
       config.ghostty = GhosttyPassthroughConfig.parse(ghosttyTable)
     }
-    config.restore.programResume = table["restore"]?.table?["program-resume"]?.bool ?? true
-    if let restoreTable = table["restore"]?.table,
-       let commandArray = restoreTable["command"]?.array {
-      config.restore.commands = commandArray.compactMap { entry -> RestoreCommandRule? in
-        guard let t = entry.table,
-              let match = t["match"]?.string, !match.isEmpty
-        else { return nil }
-        // Coerce non-string scalar values so users can write
-        // `env = { PORT = 8080, DEBUG = true }` without surprise-dropping
-        // them. Tables/arrays are skipped (env values are always scalars).
-        let env: [String: String] = t["env"]?.table?.reduce(into: [:]) { acc, pair in
-          if let v = pair.1.string { acc[pair.0] = v }
-          else if let v = pair.1.int { acc[pair.0] = String(v) }
-          else if let v = pair.1.double { acc[pair.0] = String(v) }
-          else if let v = pair.1.bool { acc[pair.0] = v ? "true" : "false" }
-        } ?? [:]
-        return RestoreCommandRule(
-          match: match,
-          strategy: t["strategy"]?.string,
-          env: env
-        )
-      }
-    }
+    config.restore = RestoreConfig(table: table)
     config.integrations = IntegrationConfig(table: table["integrations"]?.table)
     if let notifTable = table["notifications"]?.table {
       if let enabled = notifTable["enabled"]?.bool {

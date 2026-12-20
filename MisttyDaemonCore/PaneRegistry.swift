@@ -54,16 +54,19 @@ package final class PaneRegistry {
     }
 
     func reconcile(from old: WorkspaceState, to next: WorkspaceState,
-                   command: WorkspaceCommand, bundleURL: URL, launcher: JobLauncher) throws {
+                   command: WorkspaceCommand?, bundleURL: URL, launcher: JobLauncher,
+                   restoring: [Int: String] = [:], commit: () throws -> Void) throws {
         let existing = Set(old.panes.map(\.identity))
         let removed = existing.subtracting(next.panes.map(\.identity))
         var started: [PaneIdentity] = []
         do {
             for session in next.sessions {
                 for pane in session.tabs.flatMap(\.panes) where !existing.contains(pane.identity) {
-                    let (exec, mode) = command.launch(in: session)
+                    let (exec, mode) = command?.launch(in: session) ?? (nil, .command)
+                    let resume = restoring[pane.id]
                     let request = LaunchRequest(pane: pane.identity, directory: pane.currentWorkingDirectory ?? pane.directory,
-                                                command: exec, mode: mode, bundleURL: bundleURL, lastSize: pane.size)
+                                                command: resume ?? exec, mode: resume == nil ? mode : .shell,
+                                                bundleURL: bundleURL, lastSize: pane.size)
                     started.append(pane.identity)
                     clipboard?.bind(pane.identity, session: session.id)
                     try start(pane.identity, settings: launcher.prepare(request))
@@ -79,6 +82,7 @@ package final class PaneRegistry {
                     try start(pane.identity, settings: launcher.prepare(request))
                 }
             }
+            try commit()
         } catch {
             started.forEach(close)
             throw error

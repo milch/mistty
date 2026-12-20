@@ -32,7 +32,27 @@ package final class WorkspaceModel {
     package private(set) var revision: UInt64 = 0
     package var state: WorkspaceState { workspace.state }
 
-    package init() {}
+    private let home: URL
+    package var recentlyClosed: WindowSnapshot? { workspace.closed.last }
+
+    package init(home: URL = FileManager.default.homeDirectoryForCurrentUser) {
+        self.home = home
+    }
+
+    package func restore(_ snapshot: WorkspaceSnapshot, prepare: (WorkspaceState) throws -> Void) throws {
+        guard revision == 0 else { throw WorkspaceError.invalidOperation }
+        try snapshot.validate()
+        var next = WorkspaceDraft()
+        next.state.windows = snapshot.windows.map { WorkspaceWindow(snapshot: $0, home: home, sequence: 1) }
+        next.state.activeWindowID = snapshot.activeWindowID
+        if next.state.activeWindow == nil { next.state.activeWindowID = next.state.windows.first?.id }
+        next.nextWindow = (next.state.windows.map(\.id).max() ?? 0) + 1
+        next.nextSession = (next.state.sessions.map(\.id).max() ?? 0) + 1
+        next.nextTab = (next.state.tabs.map(\.id).max() ?? 0) + 1
+        next.nextPane = (next.state.panes.map(\.id).max() ?? 0) + 1
+        try prepare(next.state)
+        _ = publish(next, id: nil)
+    }
 
     deinit {
         for listener in listeners.values { listener.finish() }
@@ -54,15 +74,16 @@ package final class WorkspaceModel {
         listeners.removeValue(forKey: id)?.finish()
     }
 
+    private func snapshot(_ pane: WorkspacePane) -> PaneSnapshot {
+        PaneSnapshot(id: pane.id, directory: pane.directory, currentWorkingDirectory: pane.currentWorkingDirectory)
+    }
+
     @discardableResult
     package func execute(
         _ request: WorkspaceRequest,
         prepare: (WorkspaceState, WorkspaceState) throws -> Void = { _, _ in }
     ) throws -> WorkspaceChange {
-        guard request.baseRevision == revision else {
-            throw WorkspaceError.staleRevision(current: revision)
-        }
-        return try commit(request.command, id: request.id, prepare: prepare)
+        try execute(request, capture: snapshot, prepare: prepare)
     }
 
     @discardableResult
@@ -70,15 +91,37 @@ package final class WorkspaceModel {
         _ command: WorkspaceCommand,
         prepare: (WorkspaceState, WorkspaceState) throws -> Void = { _, _ in }
     ) throws -> WorkspaceChange {
-        try commit(command, id: nil, prepare: prepare)
+        try generated(command, capture: snapshot, prepare: prepare)
+    }
+
+    @discardableResult
+    package func execute(
+        _ request: WorkspaceRequest,
+        capture: (WorkspacePane) -> PaneSnapshot,
+        prepare: (WorkspaceState, WorkspaceState) throws -> Void = { _, _ in }
+    ) throws -> WorkspaceChange {
+        guard request.baseRevision == revision else {
+            throw WorkspaceError.staleRevision(current: revision)
+        }
+        return try commit(request.command, id: request.id, capture: capture, prepare: prepare)
+    }
+
+    @discardableResult
+    package func generated(
+        _ command: WorkspaceCommand,
+        capture: (WorkspacePane) -> PaneSnapshot,
+        prepare: (WorkspaceState, WorkspaceState) throws -> Void = { _, _ in }
+    ) throws -> WorkspaceChange {
+        try commit(command, id: nil, capture: capture, prepare: prepare)
     }
 
     private func commit(
         _ command: WorkspaceCommand, id: UUID?,
+        capture: (WorkspacePane) -> PaneSnapshot,
         prepare: (WorkspaceState, WorkspaceState) throws -> Void
     ) throws -> WorkspaceChange {
         var next = workspace
-        try next.apply(command)
+        try next.apply(command, capture: capture, home: home, sequence: revision + 1)
         try prepare(state, next.state)
         return publish(next, id: id)
     }
@@ -105,7 +148,7 @@ package final class WorkspaceModel {
 
 private struct WorkspaceDraft {
     var state = WorkspaceState()
-    var closed: [WorkspaceWindow] = []
+    var closed: [WindowSnapshot] = []
     var nextWindow = 1
     var nextSession = 1
     var nextTab = 1
@@ -183,7 +226,8 @@ private struct WorkspaceDraft {
         }
     }
 
-    mutating func apply(_ command: WorkspaceCommand) throws {
+    mutating func apply(_ command: WorkspaceCommand, capture: (WorkspacePane) -> PaneSnapshot,
+                        home: URL, sequence: UInt64) throws {
         switch command {
         case let .createWindow(sidebar):
             state.windows.append(WorkspaceWindow(id: nextWindow, sidebarVisible: sidebar))
@@ -197,12 +241,12 @@ private struct WorkspaceDraft {
             let closedWindow = state.windows.remove(at: try window(id))
             if state.activeWindowID == id { state.activeWindowID = state.windows.last?.id }
             if !closedWindow.sessions.isEmpty {
-                closed.append(closedWindow)
+                closed.append(try closedWindow.snapshot(capture: capture))
                 if closed.count > 10 { closed.removeFirst() }
                 state.canReopenWindow = true
             }
         case .reopenWindow:
-            try reopenWindow()
+            try reopenWindow(home: home, sequence: sequence)
 
         case let .createSession(id, name, directory, customName, _, ssh):
             let w = try window(id)
@@ -398,30 +442,15 @@ private struct WorkspaceDraft {
         nextPopup += 1
     }
 
-    private mutating func reopenWindow() throws {
-        guard var window = closed.popLast() else { throw WorkspaceError.notFound }
+    private mutating func reopenWindow(home: URL, sequence: UInt64) throws {
+        guard let snapshot = closed.popLast() else { throw WorkspaceError.notFound }
+        var window = WorkspaceWindow(snapshot: snapshot, home: home, sequence: sequence)
         state.canReopenWindow = !closed.isEmpty
         window.id = nextWindow
         nextWindow += 1
         for s in window.sessions.indices {
             window.sessions[s].id = nextSession
             nextSession += 1
-            window.sessions[s].popups = []
-            window.sessions[s].activePopupID = nil
-            for t in window.sessions[s].tabs.indices {
-                window.sessions[s].tabs[t].zoomedPaneID = nil
-                for p in window.sessions[s].tabs[t].panes.indices {
-                    var pane = window.sessions[s].tabs[t].panes[p]
-                    pane.identity = PaneIdentity(id: pane.id)
-                    pane.processTitle = nil
-                    pane.attention = PaneAttention()
-                    pane.agentSession = nil
-                    pane.bellSequence = nil
-                    pane.progress = nil
-                    pane.exitStatus = nil
-                    window.sessions[s].tabs[t].panes[p] = pane
-                }
-            }
         }
         window.activeSessionID = window.sessions.first?.id
         window.sessions[0].lastActivatedAt = Date()

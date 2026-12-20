@@ -34,7 +34,7 @@ enum MisttyDaemon {
                 let home = URL(filePath: root, directoryHint: .isDirectory)
                 let launcher = JobLauncher(paths: paths, home: home, name: "fixture", shell: "/bin/sh",
                                            temp: root, session: [:], useLogin: false)
-                try run(paths: paths, launcher: launcher, bundleURL: home.appendingPathComponent("Mistty.app"))
+                try await run(paths: paths, launcher: launcher, bundleURL: home.appendingPathComponent("Mistty.app"))
             } catch { exit(EX_UNAVAILABLE) }
         }
         if CommandLine.arguments.dropFirst() == ["--probe"] {
@@ -50,10 +50,18 @@ enum MisttyDaemon {
         exit(EX_USAGE)
     }
 
-    static func run(paths: DaemonPaths, launcher: JobLauncher, bundleURL: URL) throws -> Never {
+    static func run(paths: DaemonPaths, launcher: JobLauncher, bundleURL: URL, intent: StartIntent = .CLI,
+                    importAppKit: @Sendable () throws -> WorkspaceSnapshot? = { nil }) async throws -> Never {
+        let owner = try SocketOwner.acquire(paths: paths)
         let handshake = Handshake()
         let workspace = WorkspaceService(handshake: handshake, launcher: launcher, bundleURL: bundleURL)
-        let server = try AttachmentServer(paths: paths, handshake: handshake, cli: CLIService(workspace: workspace)) {
+        let decision = try await workspace.initialize(owner: owner, intent: intent, importAppKit: importAppKit)
+        switch decision {
+        case .initialize, .import, .restore, .fresh: break
+        case .choose, .recoveryRequired: exit(EX_TEMPFAIL)
+        case .refuse, .attach: exit(EX_DATAERR)
+        }
+        let server = try AttachmentServer(owner: owner, handshake: handshake, cli: CLIService(workspace: workspace)) {
             fd, _ in
             _ = UnixSocket.readExact(fd: fd, count: 1)
         }

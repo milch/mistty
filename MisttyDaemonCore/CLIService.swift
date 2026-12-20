@@ -46,9 +46,7 @@ private extension WorkspaceService {
         if request.method == "getStateSnapshot" {
             encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
             encoder.dateEncodingStrategy = .iso8601
-            return try encoder.encode(state.snapshot { pane in
-                agents.restorableSession(pane, worker: worker(pane.identity))
-            })
+            return try encoder.encode(state.snapshot(capture: capture))
         }
         guard let response = try await dispatchCLI(request) else { return Data("{}".utf8) }
         return try encoder.encode(response)
@@ -279,46 +277,5 @@ private extension WorkspacePopup {
     func response(_ window: Int, active: Int?) -> PopupResponse {
         PopupResponse(id: id, window: window, name: definition.name, command: definition.command,
                       isVisible: id == active, paneId: pane.id)
-    }
-}
-
-extension WorkspaceState {
-    func snapshot(sessionForPane: (WorkspacePane) -> AgentSessionSnapshot?) throws -> WorkspaceSnapshot {
-        let snapshots = try windows.map { window in
-            let sessions = try window.sessions.map { session in
-                let tabs = try session.tabs.map { tab in
-                    let panes = Dictionary(uniqueKeysWithValues: tab.panes.map { pane in
-                        var copy = pane
-                        copy.agentSession = sessionForPane(pane)
-                        return (pane.id, copy)
-                    })
-                    return try TabSnapshot(id: tab.id, customTitle: tab.customTitle, directory: tab.directory,
-                                           layout: tab.layout.root.snapshot(panes), activePaneID: tab.activePaneID)
-                }
-                return SessionSnapshot(id: session.id, name: session.name, customName: session.customName,
-                                       directory: session.directory, sshCommand: session.sshCommand,
-                                       lastActivatedAt: session.lastActivatedAt, tabs: tabs,
-                                       activeTabID: session.activeTabID)
-            }
-            return WindowSnapshot(id: window.id, sessions: sessions, activeSessionID: window.activeSessionID)
-        }
-        return WorkspaceSnapshot(version: WorkspaceSnapshot.currentVersion, windows: snapshots,
-                                 activeWindowID: activeWindowID)
-    }
-}
-
-private extension PaneLayoutNode {
-    func snapshot(_ panes: [Int: WorkspacePane]) throws -> LayoutNodeSnapshot {
-        switch self {
-        case .empty: throw WorkspaceError.invalidOperation
-        case let .leaf(id):
-            guard let pane = panes[id] else { throw WorkspaceError.notFound }
-            return .leaf(pane: PaneSnapshot(id: id, directory: pane.directory,
-                                            currentWorkingDirectory: pane.currentWorkingDirectory,
-                                            agentSession: pane.agentSession))
-        case let .split(axis, a, b, ratio):
-            return try .split(direction: axis == .horizontal ? .horizontal : .vertical,
-                              a: a.snapshot(panes), b: b.snapshot(panes), ratio: ratio)
-        }
     }
 }

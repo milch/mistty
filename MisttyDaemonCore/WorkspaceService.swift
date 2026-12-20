@@ -2,7 +2,11 @@ import Foundation
 import MisttyShared
 
 package actor WorkspaceService {
-    private let model = WorkspaceModel()
+    private let model: WorkspaceModel
+    private var checkpoint: CheckpointStore?
+    private var lastSaved: WorkspaceSnapshot?
+    private var pendingExits: Set<PaneIdentity> = []
+    private var metadataTask: Task<Void, Never>?
     let handshake: Handshake
     package nonisolated let clipboard: ClipboardBroker
     var terminalFocus: (pane: PaneIdentity, attachment: UUID)?
@@ -20,12 +24,93 @@ package actor WorkspaceService {
     }
 
     package init(handshake: Handshake, launcher: JobLauncher, bundleURL: URL) {
+        model = WorkspaceModel(home: launcher.home)
         self.handshake = handshake
         clipboard = ClipboardBroker(handshake: handshake)
         epoch = handshake.epoch
         self.launcher = launcher
         self.bundleURL = bundleURL
         (popups, notificationsEnabled) = (try? PopupDefinition.load(home: launcher.home)) ?? ([], true)
+    }
+
+    deinit { metadataTask?.cancel() }
+
+    package func initialize(owner: SocketOwner, intent: StartIntent,
+                            importAppKit: @Sendable () throws -> WorkspaceSnapshot? = { nil }) throws -> StartDecision {
+        guard checkpoint == nil, revision == 0 else { return .attach }
+        let store = CheckpointStore(owner: owner)
+        let saved: WorkspaceSnapshot?
+        do { saved = try store.load() }
+        catch { return .refuse }
+        let status: CheckpointState = saved.map { $0.windows.isEmpty ? .empty : .populated } ?? .absent
+        let decision = Recovery.decide(owner: .missing, checkpoint: status, intent: intent)
+        let snapshot: WorkspaceSnapshot
+        switch decision {
+        case .initialize, .fresh: snapshot = .empty
+        case .import: snapshot = try importAppKit() ?? .empty
+        case .restore:
+            guard let saved else { return .refuse }
+            snapshot = saved
+        case .choose, .refuse, .recoveryRequired, .attach: return decision
+        }
+        checkpoint = store
+        defer { if revision == 0 { checkpoint = nil } }
+        try model.restore(snapshot) { next in
+            let commands = snapshot.commands(using: .load(home: launcher.home))
+            try registry.reconcile(from: state, to: next, command: nil, bundleURL: bundleURL,
+                                   launcher: launcher, restoring: commands) {
+                if decision != .restore { try checkpoint?.save(snapshot) }
+            }
+            trackPendingAgents(in: next.panes)
+        }
+        lastSaved = snapshot
+        metadataTask = Task { [weak self] in
+            while !Task.isCancelled {
+                do { try await Task.sleep(for: .seconds(1)) } catch { return }
+                await self?.flushMetadata()
+            }
+        }
+        return decision
+    }
+
+    private func flushMetadata() {
+        for pane in pendingExits { closeExitedPane(pane) }
+        guard let checkpoint, !state.tabs.isEmpty, pendingExits.isEmpty else { return }
+        do {
+            let current = try state.snapshot(capture: capture)
+            guard current != lastSaved else { return }
+            try checkpoint.save(current)
+            lastSaved = current
+        } catch {
+            return
+        }
+    }
+
+    func capture(_ pane: WorkspacePane) -> PaneSnapshot {
+        let worker = worker(pane.identity)
+        let session = agents.restorableSession(pane, worker: worker)
+        var process: CapturedProcess?
+        if session == nil, let group = worker?.foregroundGroup(), group > 0,
+           let current = ForegroundProcessResolver.current(foregroundPgid: group),
+           !["mistty-cli", "MisttyCLI"].contains(current.executable) {
+            process = CapturedProcess(executable: current.executable, argv: current.argv, pid: current.pid)
+        }
+        return PaneSnapshot(id: pane.id, directory: pane.directory, currentWorkingDirectory: pane.currentWorkingDirectory,
+                            captured: process, agentSession: session)
+    }
+
+    private func trackPendingAgents(in panes: [WorkspacePane]) {
+        let pending = panes.filter { $0.agentSession != nil }.map(\.identity)
+        guard !pending.isEmpty else { return }
+        agents.pending.formUnion(pending)
+        Task { [weak self] in
+            try? await Task.sleep(for: .seconds(10))
+            await self?.expire(pending)
+        }
+    }
+
+    private func expire(_ panes: [PaneIdentity]) {
+        for pane in panes { agents.expire(pane) }
     }
 
     func reloadConfig() throws {
@@ -47,16 +132,50 @@ package actor WorkspaceService {
             _ = try? model.update(pane, .exited(status))
             return
         }
-        if let popup = state.sessions.flatMap(\.popups).first(where: { $0.pane.identity == pane }) {
-            _ = try? generated(.closePopup(popup.id))
-        } else {
-            _ = try? generated(.closePane(pane))
+        closeExitedPane(pane)
+        if pendingExits.contains(pane), case let .exited(status, _) = event {
+            _ = try? model.update(pane, .exited(status))
+        }
+    }
+
+    private func closeExitedPane(_ pane: PaneIdentity) {
+        guard registry.worker(pane) != nil else {
+            pendingExits.remove(pane)
+            return
+        }
+        let popup = state.sessions.flatMap(\.popups).first(where: { $0.pane.identity == pane })
+        do {
+            _ = try generated(popup.map { .closePopup($0.id) } ?? .closePane(pane))
+        } catch {
+            pendingExits.insert(pane)
         }
     }
 
     private func prepare(_ command: WorkspaceCommand, from old: WorkspaceState, to next: WorkspaceState) throws {
-        try registry.reconcile(from: old, to: next, command: command, bundleURL: bundleURL, launcher: launcher)
+        var restoring: [Int: String] = [:]
+        var reopened: [WorkspacePane] = []
+        if case .reopenWindow = command, let window = model.recentlyClosed {
+            restoring = window.commands(using: .load(home: launcher.home))
+            reopened = next.activeWindow?.sessions.flatMap(\.tabs).flatMap(\.panes) ?? []
+        }
+        try registry.reconcile(from: old, to: next, command: command, bundleURL: bundleURL,
+                               launcher: launcher, restoring: restoring) {
+            if let checkpoint {
+                let snapshot = try next.snapshot { pane in
+                    if pane.agentSession != nil, reopened.contains(where: { $0.identity == pane.identity }) {
+                        return PaneSnapshot(id: pane.id, directory: pane.directory,
+                                            currentWorkingDirectory: pane.currentWorkingDirectory,
+                                            agentSession: pane.agentSession)
+                    }
+                    return capture(pane)
+                }
+                try checkpoint.save(snapshot)
+                lastSaved = snapshot
+            }
+        }
+        trackPendingAgents(in: reopened)
         for pane in old.panes where registry.worker(pane.identity) == nil {
+            pendingExits.remove(pane.identity)
             agents.remove(pane.identity, closing: true)
         }
     }
@@ -65,11 +184,11 @@ package actor WorkspaceService {
     package var revision: UInt64 { model.revision }
 
     package func execute(_ request: WorkspaceRequest) throws -> WorkspaceChange {
-        try model.execute(request) { try prepare(request.command, from: $0, to: $1) }
+        try model.execute(request, capture: capture) { try prepare(request.command, from: $0, to: $1) }
     }
 
     package func generated(_ command: WorkspaceCommand) throws -> WorkspaceChange {
-        try model.generated(command) { try prepare(command, from: $0, to: $1) }
+        try model.generated(command, capture: capture) { try prepare(command, from: $0, to: $1) }
     }
 
     package func update(_ pane: PaneIdentity, _ event: WorkspacePaneUpdate) throws -> WorkspaceChange {

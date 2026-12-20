@@ -194,7 +194,7 @@ extension WindowsStore {
       {
         pane.currentWorkingDirectory = directory
         pane.command = #""$MISTTY_BIN_DIR/../../MacOS/mistty-cli" resume-program"#
-      } else if let command = resume ?? paneSnap.captured.flatMap(config.resolve) {
+      } else if let command = config.command(for: paneSnap) {
         if resume != nil { pane.pendingAgentSession = paneSnap.agentSession }
         pane.command = command
       }
@@ -213,13 +213,7 @@ extension WindowsStore {
   }
 
   static func resolveCWD(_ url: URL?) -> URL? {
-    guard let url else { return nil }
-    let path = url.path
-    var isDir: ObjCBool = false
-    if FileManager.default.fileExists(atPath: path, isDirectory: &isDir), isDir.boolValue {
-      return url
-    }
-    return FileManager.default.homeDirectoryForCurrentUser
+    RestoreConfig.resolveCWD(url, home: FileManager.default.homeDirectoryForCurrentUser)
   }
 
   func snapshotLayout(

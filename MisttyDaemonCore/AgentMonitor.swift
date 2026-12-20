@@ -24,6 +24,7 @@ final class AgentMonitor {
 
     private let model: WorkspaceModel
     private let exited: @Sendable (AgentLaunch) -> Void
+    var pending: Set<PaneIdentity> = []
     private var registrations: [PaneIdentity: Registration] = [:]
     private let handshake: Handshake
     private var focus: (pane: PaneIdentity, attachment: UUID)?
@@ -56,7 +57,10 @@ final class AgentMonitor {
     private func publish(_ attention: PaneAttention, current: WorkspacePane, banner: Bool = false) {
         let pane = current.identity
         var session: AgentSessionSnapshot?
-        if let agent = registrations[pane], let id = agent.launch.sessionID {
+        if pending.contains(pane), let saved = current.agentSession {
+            session = AgentSessionSnapshot(agent: saved.agent, sessionID: saved.sessionID,
+                completion: attention.status == .done ? (attention.agentUnread ? .unread : .reviewed) : nil)
+        } else if let agent = registrations[pane], let id = agent.launch.sessionID {
             let snapshot = AgentSessionSnapshot(
                 agent: agent.name, sessionID: id,
                 completion: attention.status == .done ? (attention.agentUnread ? .unread : .reviewed) : nil)
@@ -67,9 +71,12 @@ final class AgentMonitor {
     }
 
     func restorableSession(_ pane: WorkspacePane, worker: PaneWorker?) -> AgentSessionSnapshot? {
-        guard let session = pane.agentSession, let worker, worker.identity == pane.identity,
-              let current = registrations[pane.identity], !current.manual, current.launch.isAlive,
-              session.sessionID == current.launch.sessionID else { return nil }
+        guard let session = pane.agentSession, let worker, worker.identity == pane.identity else { return nil }
+        guard let current = registrations[pane.identity] else {
+            return pending.contains(pane.identity) ? session : nil
+        }
+        guard !current.manual, current.launch.isAlive,
+              pending.contains(pane.identity) || session.sessionID == current.launch.sessionID else { return nil }
         let group = worker.foregroundGroup()
         return group > 0 && getpgid(current.launch.pid) == group ? session : nil
     }
@@ -122,9 +129,14 @@ final class AgentMonitor {
         }
     }
 
+    func expire(_ pane: PaneIdentity) {
+        if registrations[pane] == nil, pending.remove(pane) != nil { record(.exit, pane: pane) }
+    }
+
     func remove(_ pane: PaneIdentity, closing: Bool = false) {
         if closing, focus?.pane == pane { focus = nil }
-        if registrations.removeValue(forKey: pane) != nil, !closing {
+        let wasPending = pending.remove(pane) != nil
+        if registrations.removeValue(forKey: pane) != nil || wasPending, !closing {
             record(.exit, pane: pane)
         }
     }
@@ -154,8 +166,13 @@ final class AgentMonitor {
         guard alive || (manual && (kill(-group, 0) == 0 || errno == EPERM)) else {
             throw MisttyIPC.error(.invalidArgument, "Cannot register agent launch")
         }
+        let resuming = !manual && registrations[pane] == nil && pending.contains(pane) &&
+            model.state.panes.first(where: { $0.identity == pane })?.agentSession?.agent == name
         registrations[pane] = registration
-        record(.exit, pane: pane)
+        if !resuming {
+            pending.remove(pane)
+            record(.exit, pane: pane)
+        }
         if !alive { leaderExited(launch, worker: worker) }
         return launch.generation
     }
@@ -205,6 +222,10 @@ final class AgentMonitor {
                   request.params["sessionID"] == nil || session?.isEmpty == false,
                   current.launch.bindSession(session, starting: starting && current.name == "claude") else {
                 throw MisttyIPC.error(.invalidArgument, "Invalid agent status or stale session")
+            }
+            if pending.remove(pane) != nil,
+               model.state.panes.first(where: { $0.identity == pane })?.agentSession?.sessionID != session {
+                record(.exit, pane: pane)
             }
             if request.method == "endAgent" {
                 if request.string("hook") == "SessionEnd", session != nil, current.name == "claude" {

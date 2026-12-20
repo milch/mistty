@@ -1,3 +1,6 @@
+import Foundation
+import TOMLKit
+
 public struct RestoreCommandRule: Codable, Sendable, Equatable {
   /// Exact match against the foreground process's executable basename.
   public var match: String
@@ -137,5 +140,52 @@ public struct CapturedProcess: Codable, Sendable, Equatable {
     self.executable = executable
     self.argv = argv
     self.pid = pid
+  }
+}
+
+extension RestoreConfig {
+  package init(table: TOMLTable) {
+    self.init(programResume: table["restore"]?.table?["program-resume"]?.bool ?? true)
+    if let restoreTable = table["restore"]?.table,
+       let commandArray = restoreTable["command"]?.array {
+      commands = commandArray.compactMap { entry -> RestoreCommandRule? in
+        guard let t = entry.table,
+              let match = t["match"]?.string, !match.isEmpty
+        else { return nil }
+        // Coerce non-string scalar values so users can write
+        // `env = { PORT = 8080, DEBUG = true }` without surprise-dropping
+        // them. Tables/arrays are skipped (env values are always scalars).
+        let env: [String: String] = t["env"]?.table?.reduce(into: [:]) { acc, pair in
+          if let v = pair.1.string { acc[pair.0] = v }
+          else if let v = pair.1.int { acc[pair.0] = String(v) }
+          else if let v = pair.1.double { acc[pair.0] = String(v) }
+          else if let v = pair.1.bool { acc[pair.0] = v ? "true" : "false" }
+        } ?? [:]
+        return RestoreCommandRule(
+          match: match,
+          strategy: t["strategy"]?.string,
+          env: env
+        )
+      }
+    }
+  }
+
+  package static func load(home: URL) -> Self {
+    let url = home.appendingPathComponent(".config/mistty/config.toml")
+    guard let contents = try? String(contentsOf: url, encoding: .utf8),
+          let table = try? TOMLTable(string: contents) else { return Self() }
+    return Self(table: table)
+  }
+
+  package func command(for pane: PaneSnapshot) -> String? {
+    pane.agentSession?.resumeCommand ?? pane.captured.flatMap(resolve)
+  }
+
+  package static func resolveCWD(_ url: URL?, home: URL) -> URL? {
+    guard let url else { return nil }
+    var isDir: ObjCBool = false
+    guard url.isFileURL, FileManager.default.fileExists(atPath: url.path, isDirectory: &isDir),
+          isDir.boolValue else { return home }
+    return url
   }
 }

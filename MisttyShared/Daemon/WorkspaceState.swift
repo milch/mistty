@@ -76,9 +76,9 @@ package struct WorkspaceTab: Identifiable, Codable, Equatable, Sendable {
     package var activePane: WorkspacePane? { panes.first { $0.id == activePaneID } }
     package var displayTitle: String { customTitle ?? activePane?.processTitle ?? "Shell" }
 
-    init(id: Int, pane: WorkspacePane, title: String? = nil) {
+    init(id: Int, pane: WorkspacePane, title: String? = nil, directory: URL? = nil) {
         self.id = id
-        directory = pane.directory
+        self.directory = directory ?? pane.directory
         customTitle = title
         panes = [pane]
         activePaneID = pane.id

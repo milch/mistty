@@ -66,3 +66,34 @@ public struct WorkspaceSnapshot: Codable, Sendable, Equatable {
     try container.encodeIfPresent(activeWindowID, forKey: .activeWindowID)
   }
 }
+
+extension WorkspaceSnapshot {
+  package static let empty = Self(version: currentVersion, windows: [], activeWindowID: nil)
+
+  package func validate() throws {
+    guard version == Self.currentVersion, unsupportedVersion == nil else { throw WorkspaceError.invalidOperation }
+    var windows = Set<Int>(), sessions = Set<Int>(), tabs = Set<Int>(), panes = Set<Int>()
+    func insert(_ id: Int, into ids: inout Set<Int>) throws {
+      guard id > 0, id <= Int32.max, ids.insert(id).inserted else { throw WorkspaceError.invalidOperation }
+    }
+    func validate(_ layout: LayoutNodeSnapshot) throws {
+      switch layout {
+      case .leaf(let pane): try insert(pane.id, into: &panes)
+      case let .split(_, a, b, ratio):
+        guard ratio > 0, ratio < 1 else { throw WorkspaceError.invalidOperation }
+        try validate(a)
+        try validate(b)
+      }
+    }
+    for window in self.windows {
+      try insert(window.id, into: &windows)
+      for session in window.sessions {
+        try insert(session.id, into: &sessions)
+        for tab in session.tabs {
+          try insert(tab.id, into: &tabs)
+          try validate(tab.layout)
+        }
+      }
+    }
+  }
+}

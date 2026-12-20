@@ -16,9 +16,9 @@ public final class AttachmentServer: Sendable {
         try self.init(owner: SocketOwner.acquire(paths: paths), handshake: handshake, cli: cli, session: session)
     }
 
-    package convenience init(paths: DaemonPaths, handshake: Handshake, cli: CLIService,
+    package convenience init(owner: SocketOwner, handshake: Handshake, cli: CLIService,
                              session: @escaping Session) throws {
-        try self.init(owner: SocketOwner.acquire(paths: paths), handshake: handshake, workspace: cli.workspace, cli: { fd in
+        self.init(owner: owner, handshake: handshake, workspace: cli.workspace, cli: { fd in
             CLIRequest.serve(fd, timeoutMessage: "Daemon did not respond within 10s") { request, reply in
                 Task {
                     do { reply(try await cli.handle(request), nil) }
