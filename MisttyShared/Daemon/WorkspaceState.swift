@@ -109,11 +109,25 @@ package struct WorkspaceTab: Identifiable, Codable, Equatable, Sendable {
     }
 }
 
+package struct TerminalProgress: Codable, Equatable, Sendable {
+    package let state: Int
+    package let percent: Int?
+
+    package init(state: Int, percent: Int?) {
+        self.state = state
+        self.percent = percent
+    }
+}
+
 package struct WorkspacePane: Identifiable, Codable, Equatable, Sendable {
     package var identity: PaneIdentity
     package var directory: URL
     package var currentWorkingDirectory: URL?
     package var processTitle: String?
+    package var attention = PaneAttention()
+    package var agentSession: AgentSessionSnapshot?
+    package var bellSequence: UInt64?
+    package var progress: TerminalProgress?
     package var exitStatus: Int32?
     package var size = GridSize(columns: 80, rows: 24, pixelWidth: 0, pixelHeight: 0)
     package var id: Int { identity.id }

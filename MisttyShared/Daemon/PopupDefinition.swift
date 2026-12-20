@@ -93,10 +93,11 @@ extension PopupDefinition {
 }
 
 extension PopupDefinition {
-  package static func load(home: URL) throws -> [PopupDefinition] {
+  package static func load(home: URL) throws -> (popups: [PopupDefinition], notifications: Bool) {
     let url = home.appendingPathComponent(".config/mistty/config.toml")
-    guard let contents = try? String(contentsOf: url, encoding: .utf8) else { return [] }
-    return try parse(TOMLTable(string: contents))
+    guard let contents = try? String(contentsOf: url, encoding: .utf8) else { return ([], true) }
+    let table = try TOMLTable(string: contents)
+    return (parse(table), table["notifications"]?.table?["enabled"]?.bool ?? true)
   }
 
   package static func parse(_ table: TOMLTable) -> [PopupDefinition] {

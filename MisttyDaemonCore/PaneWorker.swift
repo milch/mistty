@@ -1,9 +1,18 @@
+import os
 import Foundation
 import MisttyShared
+
+struct ScopedEffect: Sendable {
+    let attachment: UUID?
+    let effect: TerminalEffect
+}
 
 public final class PaneWorker: @unchecked Sendable {
     private let queue = DispatchQueue(label: "misttyd.pane")
     private let notifications = DispatchQueue(label: "misttyd.pane.notifications")
+    private let handshake: Handshake?
+    private let effects = OSAllocatedUnfairLock(initialState: [ScopedEffect]())
+    private let onEffects: @Sendable () -> Void
     private let terminal: HeadlessTerminal
     private let job: PTYJob
     private let process: DispatchSourceProcess
@@ -28,9 +37,13 @@ public final class PaneWorker: @unchecked Sendable {
 
     public init(argv: [String], cwd: URL, env: [String: String], size: GridSize,
                 epoch: UUID = UUID(), identity: PaneIdentity = PaneIdentity(id: 1, instance: UUID()),
+                handshake: Handshake? = nil,
+                onEffects: @escaping @Sendable () -> Void = {},
                 onDismiss: (@Sendable () -> Void)? = nil,
                 onWriterFailure: @escaping @Sendable (POSIXError) -> Void = { _ in },
                 onExit: @escaping @Sendable (Int32) -> Void) throws {
+        self.handshake = handshake
+        self.onEffects = onEffects
         self.epoch = epoch
         self.identity = identity
         terminal = try HeadlessTerminal(size: size)
@@ -134,12 +147,37 @@ public final class PaneWorker: @unchecked Sendable {
         try queue.sync { try applyEvent(event) }
     }
 
+    func takeEffects() -> [ScopedEffect] {
+        effects.withLock { pending in
+            defer { pending.removeAll() }
+            return pending
+        }
+    }
+
+    private func publish(_ batch: [TerminalEffect], attachment: UUID?) {
+        guard !batch.isEmpty else { return }
+        let notify = effects.withLock { pending in
+            let notify = pending.isEmpty
+            for effect in batch {
+                if case .title(let title) = effect { latestTitle = title }
+                if pending.count >= 64 {
+                    var seen = Set<TerminalEffect.Kind>()
+                    pending = pending.reversed().filter { seen.insert($0.effect.kind).inserted }.reversed()
+                }
+                pending.append(ScopedEffect(attachment: attachment, effect: effect))
+            }
+            return notify
+        }
+        if notify { notifications.async(execute: onEffects) }
+    }
+
     private func applyEvent(_ event: PaneEvent) throws {
         switch event {
         case .output(let data):
             guard !data.isEmpty else { return }
+            let attachment = handshake?.currentAttachment
             terminal.feed(data)
-            if let latest = terminal.drainTitles().last { latestTitle = latest }
+            publish(terminal.drainEffects(), attachment: attachment)
         case .geometry(let grid):
             guard !finished || onDismiss != nil else { throw POSIXError(.EBADF) }
             guard grid.columns > 0, grid.rows > 0,

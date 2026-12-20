@@ -237,4 +237,90 @@ struct RegistryProbe {
         return try JSONEncoder().encode(checks)
     }
 }
+
+extension RegistryProbe {
+    func attention() async throws -> Data {
+        let handshake = Handshake()
+        let service = WorkspaceService(handshake: handshake, launcher: launcher(), bundleURL: bundle)
+        let cli = CLIService(workspace: service)
+        _ = try await service.generated(.createWindow())
+        for _ in 0..<2 {
+            _ = try await service.generated(.createSession(window: 1, name: "repo", directory: root, exec: "cat"))
+        }
+        let panes = await service.state.panes
+        let first = panes[0].identity, second = panes[1].identity
+        guard let worker = await service.worker(first) else { throw WorkspaceError.notFound }
+        func send(_ method: String, _ pane: PaneIdentity, _ fields: [String: Any]) async throws -> Data {
+            let request: [String: Any] = ["method": method, "paneId": pane.id, "instance": pane.instance.uuidString]
+            let bytes = try JSONSerialization.data(withJSONObject: request.merging(fields) { _, new in new })
+            guard let request = CLIRequest(bytes) else { throw WorkspaceError.invalidOperation }
+            return try await cli.handle(request)
+        }
+        func register(_ pane: PaneIdentity) async throws -> String {
+            guard let worker = await service.worker(pane) else { throw WorkspaceError.notFound }
+            let bytes = try await send("registerAgent", pane, ["pid": worker.pid, "agent": "codex"])
+            guard let generation = try JSONDecoder().decode([String: String].self, from: bytes)["generation"]
+            else { throw WorkspaceError.notFound }
+            return generation
+        }
+        let generation = try await register(first)
+        let other = try await register(second)
+        guard let old = try handshake.negotiate(Hello(role: .gui)).attachment else { throw WorkspaceError.notFound }
+        await service.focus(first, attachment: old)
+        _ = try await send("reportAgent", first, ["generation": generation, "status": "needs-input"])
+        let viewed = await service.state.panes[0].attention
+        handshake.revoke(old)
+        await service.focus(first, attachment: old)
+        _ = try await send("reportAgent", first, ["generation": generation, "status": "done"])
+        _ = try await send("reportAgent", second, ["generation": other, "status": "done"])
+        let displayed = await service.state.panes[0].attention.sequence
+        let cwd = root.appendingPathComponent("a b", isDirectory: true)
+        try FileManager.default.createDirectory(at: cwd, withIntermediateDirectories: false)
+        let bytes = "\u{7}\u{1b}]2;building\u{7}\u{1b}]7;\(cwd.absoluteString)\u{7}\u{1b}]9;4;1;42\u{7}\u{1b}]9;offline\u{7}"
+        try worker.apply(.output(Data(bytes.utf8)))
+        let deadline = ContinuousClock.now + .seconds(2)
+        while await service.state.panes[0].attention.notificationBody == nil {
+            guard ContinuousClock.now < deadline else { throw POSIXError(.ETIMEDOUT) }
+            try await Task.sleep(for: .milliseconds(5))
+        }
+        guard let new = try handshake.negotiate(Hello(role: .gui)).attachment else { throw WorkspaceError.notFound }
+        await service.review(first, through: displayed, attachment: new)
+        var events = await service.subscribe().makeAsyncIterator()
+        guard let initial = await events.next() else { throw WorkspaceError.notFound }
+        let pane = initial.state.panes[0]
+        let effects = pane.processTitle == "building" && pane.currentWorkingDirectory?.path == cwd.path
+            && pane.progress == TerminalProgress(state: 1, percent: 42) && pane.bellSequence != nil
+            && pane.attention.notificationTitle == "building"
+        try worker.apply(.output(Data("\u{1b}]9;live\u{7}".utf8)))
+        guard let live = await events.next() else { throw WorkspaceError.notFound }
+        let sequence = live.state.panes[0].attention.sequence
+        await service.review(first, through: sequence, attachment: old)
+        await service.review(first, through: pane.attention.sequence, attachment: new)
+        let stillUnread = await service.state.panes[0].attention.unread
+        await service.review(first, through: sequence, attachment: new)
+        let reviewed = await service.state.panes[0].attention
+        _ = try await service.generated(.closeWindow(1))
+        _ = try await service.generated(.reopenWindow)
+        let replacement = await service.state.panes[0].identity
+        guard first.id == replacement.id, first != replacement else { throw WorkspaceError.invalidOperation }
+        _ = try await register(replacement)
+        var accepted = false
+        for target in [first, replacement] {
+            do {
+                _ = try await send("reportAgent", target, ["generation": generation, "status": "done"])
+                accepted = true
+            } catch let error as NSError where error.code == MisttyIPC.ErrorCode.invalidArgument.rawValue {}
+        }
+        _ = try await service.generated(.closeWindow(2))
+        func summary(_ value: PaneAttention) -> [String: Any] {
+            ["status": value.status?.rawValue as Any, "unread": value.unread, "order": value.order as Any]
+        }
+        return try JSONSerialization.data(withJSONObject: [
+            "first": summary(pane.attention), "second": summary(initial.state.panes[1].attention),
+            "oldLaunchAccepted": accepted, "bannersOnAttach": initial.liveBanner == nil ? 0 : 1,
+            "liveBanner": live.liveBanner == first, "viewed": viewed.status == .needsInput && !viewed.unread,
+            "reviewed": stillUnread && !reviewed.unread && reviewed.status == .done, "effects": effects,
+        ])
+    }
+}
 #endif

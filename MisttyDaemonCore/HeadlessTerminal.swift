@@ -2,6 +2,32 @@ import Foundation
 internal import GhosttyVt
 import MisttyShared
 
+enum TerminalEffect: Sendable {
+    case bell
+    case title(String)
+    case pwd(String)
+    case notification(String, String)
+    case progress(TerminalProgress?)
+
+    var kind: Kind {
+        switch self {
+        case .bell: .bell
+        case .title: .title
+        case .pwd: .pwd
+        case .notification: .notification
+        case .progress: .progress
+        }
+    }
+
+    enum Kind { case bell, title, pwd, notification, progress }
+}
+
+private extension GhosttyString {
+    var copied: String {
+        String(decoding: UnsafeBufferPointer(start: ptr, count: min(len, 4096)), as: UTF8.self)
+    }
+}
+
 public final class HeadlessTerminal {
     public enum Failure: Error {
         case invalidConfiguration, vt, continuationUnavailable, snapshotTooLarge, invalidSnapshot
@@ -9,8 +35,7 @@ public final class HeadlessTerminal {
 
     public static let maximumContinuation = 65 * 1024 * 1024
     private let terminal: GhosttyTerminal
-    private var titleChanged = false
-    private var titles: [String] = []
+    private var effects: [TerminalEffect] = []
     private var replies: [Data] = []
 
     private static func check(_ result: GhosttyResult) throws {
@@ -37,14 +62,50 @@ public final class HeadlessTerminal {
             let owner = Unmanaged<HeadlessTerminal>.fromOpaque(context).takeUnretainedValue()
             owner.replies.append(Data(bytes: bytes, count: count))
         }
-        let title: GhosttyTerminalTitleChangedFn = { _, context in
+        let title: GhosttyTerminalTitleChangedFn = { terminal, context in
+            var value = GhosttyString()
+            guard let context, ghostty_terminal_get(terminal, GHOSTTY_TERMINAL_DATA_TITLE, &value) == GHOSTTY_SUCCESS
+            else { return }
+            Unmanaged<HeadlessTerminal>.fromOpaque(context).takeUnretainedValue().effects.append(.title(value.copied))
+        }
+        let pwd: GhosttyTerminalPwdChangedFn = { terminal, context in
+            var value = GhosttyString()
+            guard let context, ghostty_terminal_get(terminal, GHOSTTY_TERMINAL_DATA_PWD, &value) == GHOSTTY_SUCCESS,
+                  value.len < 4096 else { return }
+            Unmanaged<HeadlessTerminal>.fromOpaque(context).takeUnretainedValue().effects.append(.pwd(value.copied))
+        }
+        let bell: GhosttyTerminalBellFn = { _, context in
             guard let context else { return }
-            Unmanaged<HeadlessTerminal>.fromOpaque(context).takeUnretainedValue().titleChanged = true
+            let owner = Unmanaged<HeadlessTerminal>.fromOpaque(context).takeUnretainedValue()
+            if owner.effects.last?.kind != .bell { owner.effects.append(.bell) }
+        }
+        let notification: GhosttyTerminalDesktopNotificationFn = { _, context, value in
+            guard let context, let value,
+                  value.pointee.size >= MemoryLayout<GhosttyTerminalDesktopNotification>.size else { return }
+            let owner = Unmanaged<HeadlessTerminal>.fromOpaque(context).takeUnretainedValue()
+            owner.effects.append(.notification(value.pointee.title.copied, value.pointee.body.copied))
+        }
+        let progress: GhosttyTerminalProgressReportFn = { _, context, report in
+            guard let context, let report,
+                  report.pointee.size >= MemoryLayout<GhosttyTerminalProgressReport>.size else { return }
+            let owner = Unmanaged<HeadlessTerminal>.fromOpaque(context).takeUnretainedValue()
+            let state = Int(report.pointee.state.rawValue)
+            let percent = Int(report.pointee.progress)
+            owner.effects.append(.progress(state == 0 ? nil : TerminalProgress(
+                state: state, percent: percent >= 0 ? percent : nil)))
         }
         try Self.check(ghostty_terminal_set(handle, GHOSTTY_TERMINAL_OPT_USERDATA,
                                             Unmanaged.passUnretained(self).toOpaque()))
         try Self.check(ghostty_terminal_set(handle, GHOSTTY_TERMINAL_OPT_WRITE_PTY,
                                             unsafeBitCast(write, to: UnsafeRawPointer.self)))
+        try Self.check(ghostty_terminal_set(handle, GHOSTTY_TERMINAL_OPT_BELL,
+                                            unsafeBitCast(bell, to: UnsafeRawPointer.self)))
+        try Self.check(ghostty_terminal_set(handle, GHOSTTY_TERMINAL_OPT_PWD_CHANGED,
+                                            unsafeBitCast(pwd, to: UnsafeRawPointer.self)))
+        try Self.check(ghostty_terminal_set(handle, GHOSTTY_TERMINAL_OPT_DESKTOP_NOTIFICATION,
+                                            unsafeBitCast(notification, to: UnsafeRawPointer.self)))
+        try Self.check(ghostty_terminal_set(handle, GHOSTTY_TERMINAL_OPT_PROGRESS_REPORT,
+                                            unsafeBitCast(progress, to: UnsafeRawPointer.self)))
         try Self.check(ghostty_terminal_set(handle, GHOSTTY_TERMINAL_OPT_TITLE_CHANGED,
                                             unsafeBitCast(title, to: UnsafeRawPointer.self)))
     }
@@ -57,8 +118,12 @@ public final class HeadlessTerminal {
     }
 
     public func drainTitles() -> [String] {
-        defer { titles.removeAll() }
-        return titles
+        drainEffects().compactMap { if case .title(let title) = $0 { title } else { nil } }
+    }
+
+    func drainEffects() -> [TerminalEffect] {
+        defer { effects.removeAll() }
+        return effects
     }
 
     public func feed(_ bytes: Data) {
@@ -75,13 +140,6 @@ public final class HeadlessTerminal {
                 if result == GHOSTTY_NO_VALUE { break }
                 precondition(result == GHOSTTY_SUCCESS && stop.consumed > 0)
                 offset += stop.consumed
-                if titleChanged {
-                    titleChanged = false
-                    var title = GhosttyString()
-                    if ghostty_terminal_get(terminal, GHOSTTY_TERMINAL_DATA_TITLE, &title) == GHOSTTY_SUCCESS {
-                        titles.append(String(decoding: UnsafeBufferPointer(start: title.ptr, count: title.len), as: UTF8.self))
-                    }
-                }
             }
         }
     }

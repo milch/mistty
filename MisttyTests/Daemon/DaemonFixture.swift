@@ -38,7 +38,7 @@ final class DaemonFixture {
         try run(Data(#"{"chunks":[],"pty":true}"#.utf8), as: PTYJobTests.Report.self)
     }
 
-    private static func run<T: Decodable>(_ request: Data, as type: T.Type) throws -> T {
+    static func run<T: Decodable>(_ request: Data, as type: T.Type) throws -> T {
         let process = Process()
         process.executableURL = Bundle(for: DaemonFixture.self).bundleURL
             .deletingLastPathComponent().appendingPathComponent("misttyd")

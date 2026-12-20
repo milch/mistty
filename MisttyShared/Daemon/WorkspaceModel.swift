@@ -5,9 +5,17 @@ package enum WorkspacePaneUpdate: Sendable {
     case directory(URL?)
     case geometry(GridSize)
     case exited(Int32)
+    case attention(PaneAttention, AgentSessionSnapshot?)
+    case bell(UInt64?)
+    case progress(TerminalProgress?)
 
     fileprivate func apply(to pane: inout WorkspacePane) throws {
         switch self {
+        case let .attention(attention, session):
+            pane.attention = attention
+            pane.agentSession = session
+        case let .bell(sequence): pane.bellSequence = sequence
+        case let .progress(progress): pane.progress = progress
         case let .title(title): pane.processTitle = title
         case let .directory(directory): pane.currentWorkingDirectory = directory
         case let .exited(status): pane.exitStatus = status
@@ -76,16 +84,17 @@ package final class WorkspaceModel {
     }
 
     @discardableResult
-    package func update(_ pane: PaneIdentity, _ event: WorkspacePaneUpdate) throws -> WorkspaceChange {
+    package func update(_ pane: PaneIdentity, _ event: WorkspacePaneUpdate,
+                        banner: Bool = false) throws -> WorkspaceChange {
         var next = workspace
         try next.update(pane, event)
-        return publish(next, id: nil)
+        return publish(next, id: nil, liveBanner: banner ? pane : nil)
     }
 
-    private func publish(_ next: WorkspaceDraft, id: UUID?) -> WorkspaceChange {
+    private func publish(_ next: WorkspaceDraft, id: UUID?, liveBanner: PaneIdentity? = nil) -> WorkspaceChange {
         workspace = next
         revision += 1
-        let change = WorkspaceChange(revision: revision, commandID: id, state: state)
+        let change = WorkspaceChange(revision: revision, commandID: id, state: state, liveBanner: liveBanner)
         for (id, listener) in listeners {
             if case .enqueued = listener.yield(change) { continue }
             unsubscribe(id)
@@ -405,6 +414,10 @@ private struct WorkspaceDraft {
                     var pane = window.sessions[s].tabs[t].panes[p]
                     pane.identity = PaneIdentity(id: pane.id)
                     pane.processTitle = nil
+                    pane.attention = PaneAttention()
+                    pane.agentSession = nil
+                    pane.bellSequence = nil
+                    pane.progress = nil
                     pane.exitStatus = nil
                     window.sessions[s].tabs[t].panes[p] = pane
                 }

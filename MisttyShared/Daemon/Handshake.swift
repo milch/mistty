@@ -60,6 +60,8 @@ public final class Handshake: Sendable {
         return Welcome(epoch: epoch, attachment: attachment, version: 1, codec: Self.codec)
     }
 
+    package var currentAttachment: UUID? { current.withLock { $0 } }
+
     public func revoke(_ attachment: UUID) {
         current.withLock { if $0 == attachment { $0 = nil } }
     }

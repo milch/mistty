@@ -46,7 +46,9 @@ private extension WorkspaceService {
         if request.method == "getStateSnapshot" {
             encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
             encoder.dateEncodingStrategy = .iso8601
-            return try encoder.encode(state.snapshot())
+            return try encoder.encode(state.snapshot { pane in
+                agents.restorableSession(pane, worker: worker(pane.identity))
+            })
         }
         guard let response = try dispatchCLI(request) else { return Data("{}".utf8) }
         return try encoder.encode(response)
@@ -56,6 +58,18 @@ private extension WorkspaceService {
         let name = request.string("name")
         let exec = request.string("exec")
         switch request.method {
+        case "registerAgent", "reportAgent", "endAgent", "setPaneStatus":
+            guard let id = request.integer("paneId"), id > 0 else {
+                throw MisttyIPC.error(.invalidArgument, "Expected a positive pane ID")
+            }
+            let (pane, _) = try state.pane(id)
+            let instance = request.string("instance").flatMap(UUID.init(uuidString:))
+            guard instance == pane.identity.instance ||
+                    (request.method == "setPaneStatus" && request.params["instance"] == nil) else {
+                throw MisttyIPC.error(.invalidArgument, "Pane instance is stale")
+            }
+            guard let worker = worker(pane.identity) else { throw WorkspaceError.notFound }
+            return try agents.handle(request, worker: worker)
         case "createWindow":
             _ = try generated(.createWindow())
             return try windowResponse(state.activeWindowID)
@@ -213,7 +227,11 @@ private extension WorkspaceService {
 
     func paneResponse(_ pane: WorkspacePane, _ window: Int) -> PaneResponse {
         PaneResponse(id: pane.id, window: window, directory: pane.directory.path,
-                     epoch: epoch, instance: pane.identity.instance)
+                     epoch: epoch, instance: pane.identity.instance,
+                     agent: pane.attention.agent, status: pane.attention.status,
+                     unread: pane.attention.unread, needsAttention: pane.attention.needsAttention,
+                     notificationTitle: pane.attention.notificationTitle,
+                     notificationBody: pane.attention.notificationBody)
     }
 }
 
@@ -265,11 +283,15 @@ private extension WorkspacePopup {
 }
 
 extension WorkspaceState {
-    func snapshot() throws -> WorkspaceSnapshot {
+    func snapshot(sessionForPane: (WorkspacePane) -> AgentSessionSnapshot?) throws -> WorkspaceSnapshot {
         let snapshots = try windows.map { window in
             let sessions = try window.sessions.map { session in
                 let tabs = try session.tabs.map { tab in
-                    let panes = Dictionary(uniqueKeysWithValues: tab.panes.map { ($0.id, $0) })
+                    let panes = Dictionary(uniqueKeysWithValues: tab.panes.map { pane in
+                        var copy = pane
+                        copy.agentSession = sessionForPane(pane)
+                        return (pane.id, copy)
+                    })
                     return try TabSnapshot(id: tab.id, customTitle: tab.customTitle, directory: tab.directory,
                                            layout: tab.layout.root.snapshot(panes), activePaneID: tab.activePaneID)
                 }
@@ -292,7 +314,8 @@ private extension PaneLayoutNode {
         case let .leaf(id):
             guard let pane = panes[id] else { throw WorkspaceError.notFound }
             return .leaf(pane: PaneSnapshot(id: id, directory: pane.directory,
-                                            currentWorkingDirectory: pane.currentWorkingDirectory))
+                                            currentWorkingDirectory: pane.currentWorkingDirectory,
+                                            agentSession: pane.agentSession))
         case let .split(axis, a, b, ratio):
             return try .split(direction: axis == .horizontal ? .horizontal : .vertical,
                               a: a.snapshot(panes), b: b.snapshot(panes), ratio: ratio)

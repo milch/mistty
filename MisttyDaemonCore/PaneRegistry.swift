@@ -5,15 +5,18 @@ package final class PaneRegistry {
     package enum Event: Sendable {
         case exited(status: Int32, wait: Bool)
         case dismissed
+        case effects
     }
 
     private let epoch: UUID
+    private let handshake: Handshake?
     private let notify: @Sendable (PaneIdentity, Event) -> Void
     private var configRevision: UInt64 = 0
     private var workers: [PaneIdentity: PaneWorker] = [:]
 
-    package init(epoch: UUID, notify: @escaping @Sendable (PaneIdentity, Event) -> Void) {
+    package init(epoch: UUID, handshake: Handshake? = nil, notify: @escaping @Sendable (PaneIdentity, Event) -> Void) {
         self.epoch = epoch
+        self.handshake = handshake
         self.notify = notify
     }
 
@@ -32,7 +35,10 @@ package final class PaneRegistry {
         let dismiss: @Sendable () -> Void = { [notify] in notify(pane, .dismissed) }
         let worker = try PaneWorker(argv: settings.argv, cwd: settings.cwd,
                                     env: settings.environment, size: settings.size,
-                                    epoch: epoch, identity: pane, onDismiss: wait ? dismiss : nil) {
+                                    epoch: epoch, identity: pane,
+                                    handshake: handshake,
+                                    onEffects: { [notify] in notify(pane, .effects) },
+                                    onDismiss: wait ? dismiss : nil) {
             [notify] status in notify(pane, .exited(status: status, wait: wait))
         }
         do {

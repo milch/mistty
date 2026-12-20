@@ -3,22 +3,10 @@ import Foundation
 import MisttyShared
 import UserNotifications
 
-/// Resolve the title shown in a macOS notification. OSC 9 carries no title,
-/// so fall back through the emitting pane's process title, then the session
-/// label, then a constant. Whitespace-only values are treated as empty.
 func resolveNotificationTitle(
   rawTitle: String, processTitle: String?, sessionLabel: String
 ) -> String {
-  let raw = rawTitle.trimmingCharacters(in: .whitespacesAndNewlines)
-  if !raw.isEmpty { return raw }
-  if let processTitle = processTitle?.trimmingCharacters(in: .whitespacesAndNewlines),
-    !processTitle.isEmpty
-  {
-    return processTitle
-  }
-  let label = sessionLabel.trimmingCharacters(in: .whitespacesAndNewlines)
-  if !label.isEmpty { return label }
-  return "Mistty"
+  MisttyShared.resolveNotificationTitle(rawTitle: rawTitle, processTitle: processTitle, sessionLabel: sessionLabel)
 }
 
 func isUserViewingTab(
@@ -27,12 +15,8 @@ func isUserViewingTab(
   appActive && windowActive && sessionActive && tabActive
 }
 
-/// Cap program-controlled notification text. OSC 9 title/body come straight
-/// from whatever runs in the pane; unbounded strings cost memory in the
-/// notification store and make spoofing/spam cheap. 256 chars is far beyond
-/// what a macOS banner can display.
 func clampNotificationText(_ text: String, limit: Int = 256) -> String {
-  text.count <= limit ? text : String(text.prefix(limit))
+  MisttyShared.clampNotificationText(text, limit: limit)
 }
 
 /// Owns the macOS desktop-notification integration. A single instance

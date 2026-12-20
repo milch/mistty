@@ -3,8 +3,8 @@ import Darwin
 import MisttyShared
 import XCTest
 
-final class HeadlessCLITests: XCTestCase {
-    private struct Target: Decodable {
+class HeadlessCLIFixture: XCTestCase {
+    struct Target: Decodable {
         let id: Int
         let window: Int
         let epoch: UUID
@@ -12,7 +12,7 @@ final class HeadlessCLITests: XCTestCase {
         var flags: [String] { ["--epoch", epoch.uuidString, "--instance", instance.uuidString] }
     }
 
-    private func start() throws -> DaemonPaths {
+    func start() throws -> DaemonPaths {
         let root = "/private/tmp/mistty-\(UUID())"
         try FileManager.default.createDirectory(atPath: root, withIntermediateDirectories: false,
                                                 attributes: [.posixPermissions: 0o700])
@@ -36,7 +36,7 @@ final class HeadlessCLITests: XCTestCase {
     }
 
     @discardableResult
-    private func cli(_ paths: DaemonPaths, _ args: [String], status: Int32 = 0) throws -> Data {
+    func cli(_ paths: DaemonPaths, _ args: [String], status: Int32 = 0) throws -> Data {
         let process = Process()
         process.executableURL = Bundle(for: DaemonFixture.self).bundleURL
             .deletingLastPathComponent().appendingPathComponent("MisttyCLI")
@@ -60,13 +60,13 @@ final class HeadlessCLITests: XCTestCase {
         return data
     }
 
-    private func call<T: Decodable>(_ paths: DaemonPaths, _ args: [String], as: T.Type) throws -> T {
+    func call<T: Decodable>(_ paths: DaemonPaths, _ args: [String], as: T.Type) throws -> T {
         let decoder = JSONDecoder()
         decoder.dateDecodingStrategy = .iso8601
         return try decoder.decode(T.self, from: cli(paths, args))
     }
 
-    private func request(_ paths: DaemonPaths, _ object: [String: Any]) throws -> Data {
+    func request(_ paths: DaemonPaths, _ object: [String: Any]) throws -> Data {
         let fd = UnixSocket.connect(path: paths.cli)
         guard fd >= 0 else { throw POSIXError(.ECONNREFUSED) }
         defer { close(fd) }
@@ -75,13 +75,13 @@ final class HeadlessCLITests: XCTestCase {
         return try XCTUnwrap(UnixSocket.receiveFrame(fd: fd, maxSize: 65536, deadline: .now() + 3))
     }
 
-    private func failure(_ frame: Data) throws -> (error: MisttyIPC.ErrorCode, message: String) {
+    func failure(_ frame: Data) throws -> (error: MisttyIPC.ErrorCode, message: String) {
         XCTAssertEqual(frame.first, 1)
         let failure = try XCTUnwrap(MisttyIPC.decodeWireError(Data(frame.dropFirst())))
         return (failure.code, failure.message)
     }
 
-    private func grid(_ paths: DaemonPaths, containing marker: String) throws -> String {
+    func grid(_ paths: DaemonPaths, containing marker: String) throws -> String {
         let end = DispatchTime.now() + 5
         while true {
             let text = try call(paths, ["pane", "get-text"], as: GetTextResponse.self).text
@@ -90,7 +90,9 @@ final class HeadlessCLITests: XCTestCase {
             usleep(10_000)
         }
     }
+}
 
+final class HeadlessCLITests: HeadlessCLIFixture {
     func testV1AndCheckedWrites() throws {
         let first = try start()
         try cli(first, ["window", "create"])

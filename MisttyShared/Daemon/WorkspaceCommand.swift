@@ -16,8 +16,10 @@ package struct WorkspaceChange: Codable, Equatable, Sendable {
     package let revision: UInt64
     package let commandID: UUID?
     package let state: WorkspaceState
+    package let liveBanner: PaneIdentity?
 
-    package init(revision: UInt64, commandID: UUID?, state: WorkspaceState) {
+    package init(revision: UInt64, commandID: UUID?, state: WorkspaceState, liveBanner: PaneIdentity? = nil) {
+        self.liveBanner = liveBanner
         self.revision = revision
         self.commandID = commandID
         self.state = state

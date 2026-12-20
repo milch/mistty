@@ -3,24 +3,30 @@ import MisttyShared
 
 package actor WorkspaceService {
     private let model = WorkspaceModel()
+    let handshake: Handshake
+    lazy var agents = AgentMonitor(model: model, handshake: handshake) { [weak self] launch in
+        Task { await self?.agentExited(launch) }
+    }
+    private var notificationsEnabled: Bool
 
     package nonisolated let epoch: UUID
     let launcher: JobLauncher
     let bundleURL: URL
     private(set) var popups: [PopupDefinition]
-    private lazy var registry = PaneRegistry(epoch: epoch) { [weak self] pane, event in
+    private lazy var registry = PaneRegistry(epoch: epoch, handshake: handshake) { [weak self] pane, event in
         Task { await self?.handle(pane, event) }
     }
 
     package init(handshake: Handshake, launcher: JobLauncher, bundleURL: URL) {
+        self.handshake = handshake
         epoch = handshake.epoch
         self.launcher = launcher
         self.bundleURL = bundleURL
-        popups = (try? PopupDefinition.load(home: launcher.home)) ?? []
+        (popups, notificationsEnabled) = (try? PopupDefinition.load(home: launcher.home)) ?? ([], true)
     }
 
     func reloadConfig() throws {
-        do { popups = try PopupDefinition.load(home: launcher.home) }
+        do { (popups, notificationsEnabled) = try PopupDefinition.load(home: launcher.home) }
         catch { throw MisttyIPC.error(.operationFailed, "Could not reload config.toml") }
         try registry.reloadConfig()
     }
@@ -29,7 +35,10 @@ package actor WorkspaceService {
     package func worker(_ pane: PaneIdentity) -> PaneWorker? { registry.worker(pane) }
 
     private func handle(_ pane: PaneIdentity, _ event: PaneRegistry.Event) {
-        guard registry.worker(pane) != nil else { return }
+        guard let worker = registry.worker(pane) else { return }
+        agents.apply(worker.takeEffects(), pane: pane, notificationsEnabled: notificationsEnabled)
+        if case .effects = event { return }
+        agents.remove(pane)
         if case .exited(let status, true) = event {
             _ = try? model.update(pane, .exited(status))
             return
@@ -43,6 +52,9 @@ package actor WorkspaceService {
 
     private func prepare(_ command: WorkspaceCommand, from old: WorkspaceState, to next: WorkspaceState) throws {
         try registry.reconcile(from: old, to: next, command: command, bundleURL: bundleURL, launcher: launcher)
+        for pane in old.panes where registry.worker(pane.identity) == nil {
+            agents.remove(pane.identity, closing: true)
+        }
     }
 
     package var state: WorkspaceState { model.state }
