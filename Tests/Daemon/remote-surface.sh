@@ -26,4 +26,5 @@ testRemoteSurface() {
 }
 testRemoteSurface utf8 '\342\202'
 testRemoteSurface osc '\033]2;unfinished'
+testRemoteSurface osc52 '\033]52;c;QUJD'
 echo 'PASS testRemoteSurface'

@@ -50,8 +50,9 @@ struct SurfaceProbe {
         precondition(makeSurface(Data()) == nil)
         precondition(makeSurface(snapshot.dropLast()) == nil)
         precondition(makeSurface(snapshot + [0]) == nil)
-        let suffix = CommandLine.arguments[2] == "utf8" ? Data([0xac, 0x21]) : Data([0x07, 0x21])
-        let expected = CommandLine.arguments[2] == "utf8" ? "restored€!" : "restored!"
+        let fixture = CommandLine.arguments[2]
+        let suffix = fixture == "utf8" ? Data([0xac, 0x21]) : Data("REVG\u{7}!".utf8)
+        let expected = fixture == "utf8" ? "restored€!" : "restored!"
         for _ in 0..<3 {
             let remote = makeSurface(snapshot)!
             precondition(ghostty_surface_foreground_pid(remote.surface) == 0)
@@ -77,7 +78,7 @@ struct SurfaceProbe {
             let remote = makeSurface(snapshot)!
             released = remote
             let surface = remote.surface
-            let width: UInt32 = CommandLine.arguments[2] == "utf8" ? 1000 : 800
+            let width: UInt32 = fixture == "utf8" ? 1000 : 800
             ghostty_surface_set_size(surface, width, 600)
             ghostty_surface_set_size(surface, width, 600)
             precondition(requests.first?.columns ?? 0 > 0)
@@ -90,6 +91,11 @@ struct SurfaceProbe {
             precondition(remote.resize(columns: 90, rows: 30, pixelWidth: 900, pixelHeight: 600))
             let after = ghostty_surface_size(surface)
             precondition(after.columns == 90 && after.rows == 30)
+            if fixture != "utf8" {
+                let payload = Data(repeating: 65, count: fixture == "osc52" ? 4096 : 16)
+                precondition(remote.feed(payload))
+                precondition(firstRow(surface).trimmingCharacters(in: .whitespaces) == "restored")
+            }
             precondition(remote.feed(suffix))
             precondition(firstRow(surface).hasPrefix(expected))
             ghostty_surface_set_focus(surface, false)

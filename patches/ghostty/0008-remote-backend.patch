@@ -375,7 +375,7 @@ index bf07bd08c..eb62de4ef 100644
              .columns = grid_size.columns,
              .rows = grid_size.rows,
 diff --git a/src/termio/Termio.zig b/src/termio/Termio.zig
-index 49bd6e0cd..22c2c67b1 100644
+index 49bd6e0cd..156bd0bb5 100644
 --- a/src/termio/Termio.zig
 +++ b/src/termio/Termio.zig
 @@ -63,7 +63,10 @@ mailbox: termio.Mailbox,
@@ -390,7 +390,7 @@ index 49bd6e0cd..22c2c67b1 100644
  
  /// Last time the cursor was reset. This is used to prevent message
  /// flooding with cursor resets.
-@@ -251,7 +254,36 @@ pub const DerivedConfig = struct {
+@@ -251,7 +254,37 @@ pub const DerivedConfig = struct {
  ///
  /// This will also start the child process if the termio is configured
  /// to run a child process.
@@ -413,22 +413,23 @@ index 49bd6e0cd..22c2c67b1 100644
 +            .size = opts.size,
 +            .backend = opts.backend,
 +            .mailbox = opts.mailbox,
-+            .terminal_stream = undefined,
++            .terminal_stream = .{ .remote = undefined },
 +        };
 +        self.terminal = snapshot.toOwned();
 +        errdefer self.terminal.deinit(alloc);
-+        self.terminal_stream = .{ .remote = try @import("stream_handler.zig").restoreRemoteStream(
++        try @import("stream_handler.zig").restoreRemoteStream(
++            &self.terminal_stream.remote,
 +            alloc,
 +            &self.terminal,
 +            snapshot.continuation,
-+        ) };
++        );
 +        return;
 +    }
 +
      // The default terminal modes based on our config.
      const default_modes: terminalpkg.ModePacked = modes: {
          var modes: terminalpkg.ModePacked = .{};
-@@ -343,24 +375,24 @@ pub fn init(self: *Termio, alloc: Allocator, opts: termio.Options) !void {
+@@ -343,24 +376,24 @@ pub fn init(self: *Termio, alloc: Allocator, opts: termio.Options) !void {
          .size = opts.size,
          .backend = backend,
          .mailbox = opts.mailbox,
@@ -458,7 +459,7 @@ index 49bd6e0cd..22c2c67b1 100644
      // Clear any initial state if we have it
      if (self.thread_enter_state) |v| v.destroy();
  }
-@@ -478,7 +510,7 @@ pub fn changeConfig(self: *Termio, td: *ThreadData, config: *DerivedConfig) !voi
+@@ -478,7 +511,7 @@ pub fn changeConfig(self: *Termio, td: *ThreadData, config: *DerivedConfig) !voi
      // Update our stream handler. The stream handler uses the same
      // renderer mutex so this is safe to do despite being executed
      // from another thread.
@@ -467,7 +468,7 @@ index 49bd6e0cd..22c2c67b1 100644
      td.backend.changeConfig(&self.config);
  
      // Update the configuration that we know about.
-@@ -515,6 +547,7 @@ pub fn changeConfig(self: *Termio, td: *ThreadData, config: *DerivedConfig) !voi
+@@ -515,6 +548,7 @@ pub fn changeConfig(self: *Termio, td: *ThreadData, config: *DerivedConfig) !voi
      // This is written directly rather than queued as a color_scheme_report
      // message because we're on the io thread, the only reader of our
      // mailbox: if the mailbox were full, queueing would wait forever.
@@ -475,7 +476,7 @@ index 49bd6e0cd..22c2c67b1 100644
      self.colorSchemeReportLocked(td, false) catch |err| {
          log.warn("error sending color scheme report err={}", .{err});
      };
-@@ -713,7 +746,7 @@ pub fn processOutput(self: *Termio, buf: []const u8) void {
+@@ -713,7 +747,7 @@ pub fn processOutput(self: *Termio, buf: []const u8) void {
  /// Process output from readdata but the lock is already held.
  fn processOutputLocked(self: *Termio, buf: []const u8) void {
      // Schedule a render. We can call this first because we have the lock.
@@ -484,7 +485,7 @@ index 49bd6e0cd..22c2c67b1 100644
  
      // Whenever a character is typed, we ensure the cursor is in the
      // non-blink state so it is rendered if visible. If we're under
-@@ -733,6 +766,14 @@ fn processOutputLocked(self: *Termio, buf: []const u8) void {
+@@ -733,6 +767,14 @@ fn processOutputLocked(self: *Termio, buf: []const u8) void {
          }, .{ .instant = {} });
      }
  
@@ -499,7 +500,7 @@ index 49bd6e0cd..22c2c67b1 100644
      // If we have an inspector, we enter SLOW MODE because we need to
      // process a byte at a time alternating between the inspector handler
      // and the termio handler. This is very slow compared to our optimizations
-@@ -747,16 +788,16 @@ fn processOutputLocked(self: *Termio, buf: []const u8) void {
+@@ -747,16 +789,16 @@ fn processOutputLocked(self: *Termio, buf: []const u8) void {
                  log.err("error recording pty read in inspector err={}", .{err});
              };
  
@@ -520,7 +521,7 @@ index 49bd6e0cd..22c2c67b1 100644
          self.mailbox.notify();
      }
  }
-@@ -772,7 +813,8 @@ pub fn kittyClipboardGrant(
+@@ -772,7 +814,8 @@ pub fn kittyClipboardGrant(
      self.renderer_state.mutex.lockUncancelable(global.io());
      defer self.renderer_state.mutex.unlock(global.io());
  
@@ -705,27 +706,29 @@ index 241687409..e0f880b48 100644
      /// The message is invalid after this call.
      pub fn deinit(self: *const Message) void {
 diff --git a/src/termio/stream_handler.zig b/src/termio/stream_handler.zig
-index 0f1ee50f7..ad1b5d92f 100644
+index 0f1ee50f7..e5fd00b74 100644
 --- a/src/termio/stream_handler.zig
 +++ b/src/termio/stream_handler.zig
-@@ -16,6 +16,31 @@ const posix = std.posix;
+@@ -16,6 +16,32 @@ const posix = std.posix;
  
  const log = std.log.scoped(.io_handler);
  
 +pub fn restoreRemoteStream(
++    stream: *terminal.TerminalStream,
 +    alloc: Allocator,
 +    t: *terminal.Terminal,
 +    continuation: terminal.snapshot.Continuation,
-+) !terminal.TerminalStream {
++) !void {
 +    const bytes = switch (continuation) {
-+        .ground => return t.vtStream(),
++        .ground => "",
 +        .bytes => |data| data,
 +    };
-+    var stream: terminal.TerminalStream = .init(.{
++    stream.* = .init(.{
 +        .allocator = alloc,
 +        .handler = t.vtHandler(),
 +        .continuation_max_bytes = bytes.len,
 +    });
++    if (bytes.len == 0) return;
 +    errdefer stream.deinit();
 +    stream.nextSlice(bytes);
 +    var exported: std.Io.Writer.Allocating = .init(alloc);
@@ -734,7 +737,6 @@ index 0f1ee50f7..ad1b5d92f 100644
 +    if (!std.mem.eql(u8, bytes, exported.written())) return error.InvalidContinuation;
 +    if (stream.continuation) |*tracker| tracker.deinit();
 +    stream.continuation = null;
-+    return stream;
 +}
 +
  /// This is used as the handler for the terminal.Stream type. This is
