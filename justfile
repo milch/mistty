@@ -179,6 +179,9 @@ bundle: build
 daemon-profile:
     bash Tests/Daemon/performance.sh
 
+daemon-acceptance: bundle bundle-release
+    bash Tests/Daemon/acceptance.sh
+
 daemon-proof: bundle
     bash Tests/Daemon/continuity.sh
 

@@ -13,6 +13,22 @@ final class WorkspaceReplica {
     private(set) var revision: UInt64 = 0
     private(set) var isReady = false
     var connectionMessage = "Connecting to Mistty daemon…"
+    private(set) var commandMessage: String?
+    private var dismissal: Task<Void, Never>?
+
+    var statusMessage: String? {
+        isReady ? commandMessage : isAttached ? "Refreshing workspace…" : connectionMessage
+    }
+
+    private func report(_ message: String) {
+        dismissal?.cancel()
+        commandMessage = message
+        dismissal = Task { [weak self] in
+            try? await Task.sleep(for: .seconds(5))
+            if !Task.isCancelled { self?.commandMessage = nil }
+        }
+    }
+
     var isAttached: Bool { write != nil }
     var onChange: ((WorkspaceState) -> Void)?
     var onDisconnect: (() -> Void)?
@@ -107,6 +123,7 @@ final class WorkspaceReplica {
         } else {
             inFlight = nil
             let rejected = queue.removeFirst()
+            report("The daemon rejected that change. Check the selected pane or window.")
             rejected.completion(.failure(error))
             startNext()
         }
@@ -115,13 +132,18 @@ final class WorkspaceReplica {
     private func resync(_ error: Error) throws {
         isReady = false
         setVisible([])
+        if !queue.isEmpty { report("Workspace changed. Check pending edits before trying again.") }
         failPending(error)
         guard write?(.resync) == true else { throw POSIXError(.ECONNRESET) }
     }
 
     func enqueue(_ command: WorkspaceCommand, completion: @escaping (Result<Void, Error>) -> Void = { _ in }) {
         guard isReady else { completion(.failure(POSIXError(.ENOTCONN))); return }
-        guard queue.count < 64 else { completion(.failure(POSIXError(.ENOBUFS))); return }
+        guard queue.count < 64 else {
+            report("Too many pending changes. Try again in a moment.")
+            completion(.failure(POSIXError(.ENOBUFS)))
+            return
+        }
         queue.append(Pending(command: command, completion: completion))
         startNext()
     }

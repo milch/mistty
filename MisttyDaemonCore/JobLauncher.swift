@@ -44,6 +44,11 @@ package struct JobLauncher: Sendable {
            stat(agent, &info) == 0, info.st_mode & S_IFMT == S_IFSOCK, info.st_uid == getuid() {
             env["SSH_AUTH_SOCK"] = agent
         }
+        #if DEBUG || MISTTY_PROFILE
+        if let root = DaemonMode.fixtureRoot, root == home.path {
+            env["XDG_STATE_HOME"] = root
+        }
+        #endif
         baseline = env
     }
 
@@ -86,6 +91,7 @@ package struct JobLauncher: Sendable {
                                    command: command, direct: direct, environment: &env)
         }
         env.merge(config.overrides) { _, override in override }
+        env["PWD"] = request.directory.path
         let mistty = config.integrations.environment(pane: request.pane, socket: socket,
                                                     resources: resources, executableDirectory: executable,
                                                     inherited: env)
@@ -115,7 +121,11 @@ package struct JobLauncher: Sendable {
         let name = setting == "detect" ? detected : setting
         switch name {
         case "zsh":
-            env["ZDOTDIR"] = directory.appendingPathComponent("zsh").path
+            let zsh = directory.appendingPathComponent("zsh")
+            var isDirectory: ObjCBool = false
+            guard FileManager.default.fileExists(atPath: zsh.path, isDirectory: &isDirectory),
+                  isDirectory.boolValue else { return nil }
+            env["ZDOTDIR"] = zsh.path
             return nil
         case "fish", "elvish", "nu", "nushell":
             env["GHOSTTY_SHELL_INTEGRATION_XDG_DIR"] = directory.path

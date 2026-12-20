@@ -40,6 +40,7 @@ enum MisttyMain {
           Bundle.main.bundleURL.path.hasPrefix(root + "/")
         else { exit(EX_USAGE) }
         guard DaemonMode.enabled || FileManager.default.fileExists(atPath: DaemonPaths.server.gui)
+          || ProcessInfo.processInfo.environment["MISTTY_FIXTURE_DIRECT"] == "1"
         else { exit(EX_USAGE) }
       }
     #endif
@@ -48,6 +49,22 @@ enum MisttyMain {
         AppDelegate.runDaemon()
         return
       }
+      #if DEBUG
+        if fixture, ProcessInfo.processInfo.environment["MISTTY_FIXTURE_DIRECT"] == "1" {
+          let listener = IPCListener(service: MisttyIPCService(windowsStore: WindowsStore()))
+          try listener.start(owner: owner)
+          FileHandle.standardOutput.write(Data("direct \(getpid())\n".utf8))
+          Thread.detachNewThread {
+            guard readLine() == "quit" else { exit(EX_USAGE) }
+            DispatchQueue.main.async {
+              listener.stop()
+              FileHandle.standardOutput.write(Data("terminated\n".utf8))
+              exit(EXIT_SUCCESS)
+            }
+          }
+          withExtendedLifetime(owner) { dispatchMain() }
+        }
+      #endif
       directOwner = owner
     } catch {
       #if DEBUG || MISTTY_PROFILE

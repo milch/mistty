@@ -192,7 +192,12 @@ package struct DaemonLauncher: Sendable {
         let allowed: Set<String> = ["LANG", "LC_ALL", "LC_CTYPE", "LC_COLLATE", "LC_MESSAGES", "LC_MONETARY",
                                     "LC_NUMERIC", "LC_TIME", "SSH_AUTH_SOCK"]
         var env = ProcessInfo.processInfo.environment.filter { allowed.contains($0.key) }
-        if let fixtureRoot { env["MISTTY_FIXTURE_ROOT"] = fixtureRoot }
+        #if DEBUG || MISTTY_PROFILE
+        if let fixtureRoot {
+            env = ["MISTTY_FIXTURE_ROOT": fixtureRoot, "HOME": fixtureRoot, "TMPDIR": fixtureRoot,
+                   "XDG_STATE_HOME": fixtureRoot, "CFFIXED_USER_HOME": fixtureRoot]
+        }
+        #endif
         let args = [helper.path, "--start", intent.rawValue].map { strdup($0) } + [nil]
         let vars = env.map { strdup("\($0.key)=\($0.value)") } + [nil]
         defer { (args + vars).forEach { free($0) } }

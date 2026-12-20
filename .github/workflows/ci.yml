@@ -73,6 +73,11 @@ jobs:
           swift build --product misttyd
           bash Tests/Daemon/build-check.sh
 
+      - name: Check bundled headless daemon
+        run: |
+          just bundle
+          bash Tests/Daemon/acceptance.sh --headless
+
       - name: Run tests
         # Also skip `ChromePolishSnapshotTests` — those compare PNG
         # output pixel-by-pixel against snapshots recorded on a

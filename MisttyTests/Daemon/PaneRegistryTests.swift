@@ -54,6 +54,7 @@ final class PaneRegistryTests: XCTestCase {
         XCTAssertEqual(report.command, ["/usr/bin/login", "-q", "-flp", "fixture",
                                         "/bin/bash", "--noprofile", "--norc", "-c", "exec -l /bin/zsh"])
         let login = report.loginEnvironment
+        XCTAssertEqual(login["PWD"], report.root + "/alias")
         let resources = report.root + "/Fixture.app/Contents/Resources"
         XCTAssertEqual(login["SSH_AUTH_SOCK"], report.root + "/mistty.sock")
         XCTAssertEqual(report.directArgs, ["/usr/bin/login", "-q", "-flp", "fixture", "/bin/echo", "$HOME"])

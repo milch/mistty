@@ -1039,6 +1039,7 @@ extension TerminalSurfaceView {
   static let acceptedDragTypes: [NSPasteboard.PasteboardType] = [.fileURL, .URL, .string]
 
   override func draggingEntered(_ sender: NSDraggingInfo) -> NSDragOperation {
+    guard acceptsKeyboardInput else { return [] }
     let types = sender.draggingPasteboard.types ?? []
     return types.contains(where: { Self.acceptedDragTypes.contains($0) }) ? .copy : []
   }

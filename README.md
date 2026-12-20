@@ -56,13 +56,46 @@ Launch Mistty and you get one window with a single session, tab, and pane. From 
 
 Every shortcut is rebindable. The [keyboard shortcuts reference](docs/user-guide/keyboard-shortcuts.md) lists them all.
 
+## Keep sessions running after quit (experimental)
+
+Daemon mode is off by default. It lets you quit the GUI, inspect jobs from the CLI and reopen the same live terminals during one macOS login. Save work before changing modes. Existing direct-mode processes cannot move into the daemon.
+
+From an isolated worktree of this branch, run `just setup-worktree` and `just bundle` in the Nix development shell. This builds the patched Ghostty libraries and packages `build/Mistty-dev.app` without installing it. Quit the direct-mode app for that variant, then add this section to `~/.config/mistty/config.toml` and relaunch. Development and release share the setting but have separate sockets, checkpoints and helpers.
+
+```toml
+[daemon]
+enabled = true
+```
+
+```sh
+open build/Mistty-dev.app
+cli="$PWD/build/Mistty-dev.app/Contents/MacOS/mistty-cli"
+"$cli" daemon status
+"$cli" window list
+"$cli" session list
+```
+
+Use the CLI inside the matching bundle. For a release install, set `cli=/Applications/Mistty.app/Contents/MacOS/mistty-cli`. Inside a Mistty shell, `MISTTY_SOCKET` selects its own workspace even when you invoke another CLI. Run management commands outside Mistty with that variable unset to target the bundle's default socket.
+
+- **Detach** with `Cmd+Q`. Reopen the same app to reconnect. One GUI can attach at a time. Closing a pane, tab, session or window ends its jobs. Hiding a popup preserves it. Selection, search position and scroll position can reset on reconnect.
+- **Start headlessly** with `"$cli" daemon start`. A first CLI start creates an empty workspace and takes precedence over AppKit restoration. Use `"$cli" window create` then `"$cli" session create`. Launch the GUI first if you want to import saved windows on first enable. An existing owner always wins, even when empty. Queries and hooks in daemon mode never start a missing workspace.
+- **Inspect** with `"$cli" pane get 1` or `"$cli" pane get-text --pane 1`. Detached inspection leaves Attention unread. Only viewing the pane acknowledges a completion. For scripted writes, pass both `--epoch` and `--instance` from the pane response along with `--pane` to `send-keys` or `run-command`. Numeric IDs alone can be reused.
+- **Recover after loss** by relaunching and choosing **Restore Workspace** or **Start Fresh**. A lost daemon, logout or reboot can end jobs. A dropped SSH connection can end remote work. The checkpoint stores layout and restoration metadata. Restore starts new jobs using [restore rules](docs/user-guide/configuration.md#restorecommand--state-restoration) and cannot recover terminal history or unsaved edits. A populated checkpoint requires `"$cli" daemon start --restore` or explicit discard with `"$cli" daemon start --fresh` from the CLI. Neither flag replaces a running owner.
+- **Stop and roll back** with **Mistty → Quit and End All Sessions…**, or quit the GUI and run `"$cli" daemon stop`. Review the affected count before confirming with `"$cli" daemon stop --yes`. This ends jobs and clears automatic daemon restoration. Set `enabled = false` and relaunch to use direct mode with its own AppKit restoration. Disabling the option alone keeps attaching to a live daemon. After a crash, a disabled GUI can reclaim verified stale endpoints without erasing a recovery checkpoint. To recover it, quit direct mode and re-enable the daemon. Leave the socket and lock files in place.
+
+A compatible update attaches to the old daemon. Keep its bundle path available for new panes. The old helper can retire once sessions and clients have drained. An incompatible build refuses to attach. Reopen the compatible build to finish work or explicitly end all sessions. The first release requires matching protocol and Ghostty snapshot codec support. Full history is decoded before display because incremental restoration can diverge after erasing history.
+
+Daemon jobs use a clean login environment. Configure shell startup and overrides explicitly. The daemon reads launch and terminal settings from `ghostty.conf` and `config.toml` and does not expand recursive Ghostty config includes or conditional flags. Remote daemons are unsupported.
+
+For development, `just daemon-proof` checks bundled terminal continuity with Neovim. `just daemon-acceptance` builds and checks both signatures, runs headless tests and exercises private signed debug copies in a local macOS GUI session. It requires Python 3 and Neovim. CI runs the headless portion. Physical input, clipboard prompts, notifications and SSH still need manual verification before default enablement.
+
 ## Agent status and attention
 
 The sidebar and `Cmd+J` show Attention across Mistty windows. Each window's Sessions section stays local. Click a sidebar row or a notification banner, or select an Attention result in the picker, to focus the originating split. Press `Cmd+Shift+J` to open a searchable list of pending Attention items. If only one item is pending, Mistty focuses it directly. In `Cmd+J`, start a search with `is:waiting` to show agents waiting for input. Add more terms to narrow the results, for example `is:waiting codex`.
 
 A pane can show an agent's status alongside an unread terminal notification. Viewing the pane acknowledges unread notifications and completions. A waiting item stays in Attention until the agent leaves the waiting state. A reviewed completion still shows Done on its pane until the agent starts work again or exits.
 
-When Mistty resumes a conversation, it keeps Done and whether you reviewed it. Unread completions return to Attention. Working and Waiting appear again only when the agent reports them. Terminal notifications clear on relaunch.
+When Mistty resumes a conversation, it keeps Done and whether you reviewed it. Unread completions return to Attention. Working and Waiting appear again only when the agent reports them. Terminal notifications clear on cold restoration and survive reattaching to a live daemon.
 
 The bottom toolbar shows nonzero agent counts across all windows and a bell count for notification rows. It hides shortcut hints first and then count labels as the window narrows. Switch opens the session picker. Review follows the same behavior as `Cmd+Shift+J` and is disabled when Attention is empty.
 

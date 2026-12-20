@@ -220,8 +220,8 @@ private struct DaemonWindowRoot: View {
       .applyTopSafeArea(style: config.config.ui.titleBarStyle)
       .disabled(!replica.isReady)
       .overlay {
-        if !replica.isReady {
-          Text(replica.isAttached ? "Refreshing workspace…" : replica.connectionMessage)
+        if let message = replica.statusMessage {
+          Text(message).allowsHitTesting(false)
             .padding().background(.regularMaterial, in: RoundedRectangle(cornerRadius: 8))
         }
       }

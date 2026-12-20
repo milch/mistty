@@ -2,8 +2,9 @@ import AppKit
 import SwiftUI
 
 @MainActor
-final class DaemonMenu: NSObject, NSMenuItemValidation {
+final class DaemonMenu: NSObject, NSMenuItemValidation, NSMenuDelegate {
   private let coordinator: WindowCoordinator
+  private let status = NSMenuItem()
   private let actions = NSMenu(title: "View")
   private var settings: NSWindow?
   private var windowMonitor: Any?
@@ -18,6 +19,8 @@ final class DaemonMenu: NSObject, NSMenuItemValidation {
       return submenu
     }
     let app = menu("Mistty")
+    app.delegate = self
+    app.addItem(status)
     app.addItem(withTitle: "About Mistty", action: #selector(NSApplication.orderFrontStandardAboutPanel(_:)), keyEquivalent: "")
     app.addItem(.separator())
     app.addItem(withTitle: "Settings…", action: #selector(openSettings), keyEquivalent: ",").target = self
@@ -58,6 +61,13 @@ final class DaemonMenu: NSObject, NSMenuItemValidation {
     windowMonitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { [weak self] event in
       self?.handleShortcut(event, hasKeyWindow: NSApp.keyWindow != nil) == true ? nil : event
     }
+  }
+
+  func menuNeedsUpdate(_ menu: NSMenu) {
+    let message = coordinator.replica.statusMessage
+    status.title = message ?? ""
+    status.isHidden = message == nil
+    status.isEnabled = false
   }
 
   func handleShortcut(_ event: NSEvent, hasKeyWindow: Bool) -> Bool {

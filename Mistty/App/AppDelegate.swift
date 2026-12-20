@@ -6,7 +6,7 @@ import Foundation
 import MisttyShared
 
 @MainActor
-final class AppDelegate: NSObject, NSApplicationDelegate {
+final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
   /// Set by `MisttyApp.init()` right after the adaptor materializes us.
   var windowsStore: WindowsStore!
 
@@ -71,16 +71,24 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
       if DaemonMode.enabled {
         do { welcome = try await launcher.connectOrStart(.GUI) }
         catch Startup.recovery {
-          #if DEBUG || MISTTY_PROFILE
-            if DaemonMode.fixtureRoot != nil { throw Startup.recovery }
-          #endif
           let alert = NSAlert()
           alert.messageText = "Mistty daemon jobs were lost"
           alert.informativeText = "Restore the saved workspace with new jobs, or discard it and start fresh."
           alert.addButton(withTitle: "Restore Workspace")
           alert.addButton(withTitle: "Start Fresh")
           alert.addButton(withTitle: "Cancel")
-          let response = alert.runModal()
+          let response: NSApplication.ModalResponse
+          #if DEBUG || MISTTY_PROFILE
+            if DaemonMode.fixtureRoot != nil {
+              switch ProcessInfo.processInfo.environment["MISTTY_FIXTURE_RECOVERY"] {
+              case "restore": response = .alertFirstButtonReturn
+              case "fresh": response = .alertSecondButtonReturn
+              default: throw Startup.recovery
+              }
+            } else { response = alert.runModal() }
+          #else
+            response = alert.runModal()
+          #endif
           guard response == .alertFirstButtonReturn || response == .alertSecondButtonReturn else {
             NSApp.terminate(nil)
             return
@@ -99,6 +107,18 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         NotificationService.shared.start(windowsStore: coordinator.store)
         ClipboardPermissionCoordinator.shared.start(windowsStore: coordinator.store)
       }
+      #if DEBUG
+        if DaemonMode.fixtureRoot != nil {
+          coordinator.replica.onBanner = { [weak self] _ in self?.fixtureBanners += 1 }
+          client.clipboard = DaemonClient.Clipboard(
+            attachment: attachment, read: { nil }, write: { _ in },
+            prompt: { [weak self] _, complete in
+              self?.fixturePrompts += 1
+              complete(.denyOnce)
+              return nil
+            }, reply: { [weak client] in client?.reply($0) })
+        }
+      #endif
       coordinator.replica.onDisconnect = { [weak self] in self?.resumeDaemon() }
       daemonMenu = DaemonMenu(coordinator: coordinator, delegate: self)
       #if MISTTY_PROFILE
@@ -120,6 +140,22 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         }
       #endif
     } catch {
+      if case Handshake.Failure.busy = error,
+         let identifier = Bundle.main.bundleIdentifier,
+         NSRunningApplication.runningApplications(withBundleIdentifier: identifier).contains(where: {
+           guard $0.processIdentifier != getpid() else { return false }
+           #if DEBUG || MISTTY_PROFILE
+             if DaemonMode.fixtureRoot != nil {
+               guard $0.bundleURL == Bundle.main.bundleURL else { return false }
+               FileHandle.standardOutput.write(Data("busy \($0.processIdentifier)\n".utf8))
+               return true
+             }
+           #endif
+           return $0.activate(options: [.activateAllWindows])
+         }) {
+        NSApp.terminate(nil)
+        return
+      }
       #if DEBUG || MISTTY_PROFILE
         if DaemonMode.fixtureRoot != nil {
           FileHandle.standardOutput.write(Data("rejected \(error.localizedDescription)\n".utf8))
@@ -127,14 +163,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
           return
         }
       #endif
-      if case Handshake.Failure.busy = error,
-         let identifier = Bundle.main.bundleIdentifier,
-         NSRunningApplication.runningApplications(withBundleIdentifier: identifier).contains(where: {
-           $0.processIdentifier != getpid() && $0.activate(options: [.activateAllWindows])
-         }) {
-        NSApp.terminate(nil)
-        return
-      }
       let alert = NSAlert(error: error)
       alert.runModal()
       NSApp.terminate(nil)
@@ -179,6 +207,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
   }
 
   #if DEBUG
+    private var fixtureBanners = 0
+    private var fixturePrompts = 0
+    private var fixtureApproval = false
+    private var fixtureConfirmation = ""
     private var copied = false
     private var popupInputBlocked = false
 
@@ -204,14 +236,38 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
     private func driveFixture(_ action: String, coordinator: WindowCoordinator) {
       if action == "quit" { NSApp.terminate(nil); return }
-      if action == "disconnect" { client.disconnect(); return }
+      if action == "disconnect" {
+        client.disconnect()
+        if coordinator.store.windows.isEmpty, let menu = NSApp.mainMenu?.items.first?.submenu {
+          daemonMenu?.menuNeedsUpdate(menu)
+          guard menu.items.contains(where: {
+            !$0.isHidden && $0.title == coordinator.replica.connectionMessage
+          }) else { exit(EX_DATAERR) }
+        }
+        return
+      }
       let store = coordinator.store
       let items = NSApp.mainMenu?.items.flatMap { $0.submenu?.items ?? [] } ?? []
       let session = store.activeWindow?.activeSession
       let active = session?.activePopup?.pane ?? session?.activeTab?.activePane
       let surface = active?.surfaceViewIfLoaded
       let window = surface?.window
-      if action == "screen" {
+      if action == "cancel-end" || action == "confirm-end" {
+        fixtureApproval = action == "confirm-end"
+        guard let item = items.first(where: { $0.action == #selector(endAll) }), item.target === self,
+              let selector = item.action else { exit(EX_DATAERR) }
+        item.menu?.update()
+        guard validateMenuItem(item), store.focusedWindow() == nil || item.isEnabled,
+              NSApp.sendAction(selector, to: self, from: item) else { exit(EX_DATAERR) }
+      } else if action == "search", let active, let surface {
+        let controller = CopyModeController()
+        var state = controller.makeInitialState(reader: surface)
+        state.searchQuery = "fixture-live"
+        controller.runSearch(&state, direction: .forward, reader: surface)
+        active.copyModeState = state
+      } else if action == "leave-search" {
+        active?.copyModeState = nil
+      } else if action == "screen" {
         var info = stat()
         guard fstat(STDOUT_FILENO, &info) == 0, info.st_mode & S_IFMT == S_IFIFO else { exit(EX_USAGE) }
         var state: [String: Any] = [:]
@@ -232,6 +288,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                 let window, let surface, window.firstResponder === surface {
         typeFixtureKeys(keys, in: surface, window: window)
       } else if action == "inspect" {
+        if let menu = NSApp.mainMenu?.items.first?.submenu { daemonMenu?.menuNeedsUpdate(menu) }
         let views = coordinator.replica.state.panes.compactMap { coordinator.resolve($0.identity)?.surfaceViewIfLoaded }
         let mounted = views.filter { $0.remote != nil && $0.window?.isVisible == true && $0.bounds.width > 0 }
         let text = surface?.viewportGridSize().flatMap {
@@ -247,6 +304,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
           "rendered": surface?.layer?.contents != nil,
           "markers": markers,
           "copied": copied,
+          "matches": active?.copyModeState?.searchMatchTotal ?? 0,
+          "background": GhosttyAppManager.shared.fixtureBackground,
+          "banners": fixtureBanners,
+          "prompts": fixturePrompts,
+          "confirmation": fixtureConfirmation,
+          "reviewed": store.reviewedTerminal?.id ?? -1,
           "popupInputBlocked": popupInputBlocked,
           "columns": surface?.viewportGridSize()?.cols ?? 0,
           "font": MisttyConfig.current.fontSize ?? -1,
@@ -342,7 +405,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     }
   #endif
 
-  @objc func endAll() {
+  func validateMenuItem(_ menuItem: NSMenuItem) -> Bool {
+    guard menuItem.action == #selector(endAll) else { return true }
+    return !endingAll && coordinator?.replica.isReady == true
+  }
+
+  @objc func endAll(_ sender: Any?) {
     guard !endingAll, let coordinator, let welcome, coordinator.replica.isReady else { return }
     endingAll = true
     Task {
@@ -353,13 +421,25 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         guard coordinator.replica.isReady, self.welcome?.attachment == welcome.attachment else {
           throw Handshake.Failure.changed
         }
-        guard let approved = try Self.confirmEndAll(status, epoch: welcome.epoch) else { return }
+        let choice = try Self.confirmEndAll(status, epoch: welcome.epoch) { alert in
+          #if DEBUG
+            if DaemonMode.fixtureRoot != nil {
+              fixtureConfirmation = alert.informativeText
+              return fixtureApproval ? .alertSecondButtonReturn : .alertFirstButtonReturn
+            }
+          #endif
+          return alert.runModal()
+        }
+        guard let approved = choice else { return }
         guard coordinator.replica.isReady, self.welcome?.attachment == welcome.attachment else {
           throw Handshake.Failure.changed
         }
         try await Task.detached { try launcher.stop(approved) }.value
         NSApp.terminate(nil)
       } catch {
+        #if DEBUG
+          if DaemonMode.fixtureRoot != nil { exit(EX_DATAERR) }
+        #endif
         NSAlert(error: error).runModal()
       }
     }

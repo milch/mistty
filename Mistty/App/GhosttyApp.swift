@@ -507,6 +507,14 @@ final class GhosttyAppManager {
   /// `~/.config/mistty/ghostty.conf` < the resolved `config.toml` overrides)
   /// and push it to ghostty. The previous `ghostty_config_t` is retired and
   /// freed on app shutdown.
+  #if DEBUG
+    var fixtureBackground: String {
+      var color = ghostty_config_color_s()
+      guard let config, ghostty_config_get(config, &color, "background", 10) else { return "" }
+      return String(format: "%02x%02x%02x", color.r, color.g, color.b)
+    }
+  #endif
+
   func reloadConfig() {
     guard let app = self.app else { return }
     guard let newCfg = buildGhosttyConfig(from: MisttyConfig.current) else { return }

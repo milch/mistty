@@ -1,4 +1,5 @@
 import contextlib
+import ctypes
 import json
 import os
 import re
@@ -64,6 +65,9 @@ class Fixture:
         self.identifier = "com.mistty.fixture." + token
 
     def prepare(self, source="build/Mistty-dev.app"):
+        for product in ("Mistty", "mistty-cli", "misttyd"):
+            binary = Path(source) / "Contents/MacOS" / product
+            require(b"MISTTY_FIXTURE_ROOT" in binary.read_bytes(), "Private fixture support required")
         shutil.copytree(source, self.app, symlinks=True)
         subprocess.run(["plutil", "-replace", "CFBundleIdentifier", "-string", self.identifier,
                         self.app / "Contents/Info.plist"], check=True)
@@ -77,8 +81,24 @@ class Fixture:
         return subprocess.check_output([self.cli, *args], cwd=self.root, env=self.env,
                                        timeout=15, text=True)
 
+    def matches(self, pid, binary="Mistty"):
+        buffer = ctypes.create_string_buffer(4096)
+        length = ctypes.CDLL("/usr/lib/libproc.dylib").proc_pidpath(pid, buffer, len(buffer))
+        return length > 0 and os.fsdecode(buffer.value) == str(self.app / "Contents/MacOS" / binary)
+
+    def teardown(self, pid):
+        if self.matches(pid):
+            os.kill(pid, signal.SIGKILL)
+            wait_for(lambda: not self.matches(pid), "GUI teardown")
+
+    def launch(self, output, fifo, env):
+        cmd = ["/usr/bin/open", "-gn", "--stdout", output, "--stdin", fifo]
+        for key, value in dict(self.env, **env).items():
+            cmd.extend(["--env", f"{key}={value}"])
+        subprocess.run([*cmd, self.app], check=True, timeout=10)
+
     @contextlib.contextmanager
-    def gui(self, forced=False):
+    def gui(self, forced=False, direct=False, recovery=None, end=False):
         output = self.root / "out"
         os.mkfifo(output)
         fifo = self.root / "in"
@@ -86,36 +106,36 @@ class Fixture:
         with open(fifo, "r+b", buffering=0) as driver, open(output, "r+b", buffering=0) as reader:
             self.reader = reader
             self.pending = b""
-            cmd = ["/usr/bin/open", "-gn", "--stdout", output, "--stdin", fifo]
-            for key, value in self.env.items():
-                cmd.extend(["--env", f"{key}={value}"])
-            subprocess.run([*cmd, self.app], check=True, timeout=10)
-            match = re.fullmatch(rb"attached (\d+)", self.response())
-            require(match, "GUI handshake")
-            pid = int(match[1])
-            fifo.unlink()
-            output.unlink()
-
-            def alive():
-                command = subprocess.run(["/bin/ps", "-p", str(pid), "-o", "comm="],
-                                         text=True, capture_output=True)
-                return command.stdout.strip() == str(self.app / "Contents/MacOS/Mistty")
-
-            require(alive(), "fixture executable")
-            self.driver = driver
+            env = {}
+            if direct:
+                env["MISTTY_FIXTURE_DIRECT"] = "1"
+            if recovery:
+                env["MISTTY_FIXTURE_RECOVERY"] = recovery
             try:
+                self.launch(output, fifo, env)
+                reply = self.response()
+                match = re.fullmatch(rb"direct (\d+)" if direct else rb"attached (\d+)", reply)
+                require(match, "GUI handshake")
+                pid = int(match[1])
+                require(self.matches(pid), "fixture executable")
+                self.driver = driver
                 yield pid
-                require(alive(), "Unexpected GUI exit")
+                if not end:
+                    require(self.matches(pid), "Unexpected GUI exit")
                 if forced:
-                    os.kill(pid, signal.SIGKILL)
+                    self.teardown(pid)
                 else:
-                    self.action("quit")
+                    if not end:
+                        self.action("quit")
                     require(self.response() == b"terminated", "AppKit quit")
-                wait_for(lambda: not alive(), "GUI exit")
+                wait_for(lambda: not self.matches(pid), "GUI exit")
             finally:
-                if alive():
-                    os.kill(pid, signal.SIGKILL)
-                    wait_for(lambda: not alive(), "GUI teardown")
+                for path in (fifo, output):
+                    path.unlink(missing_ok=True)
+                candidates = subprocess.run(["/usr/bin/pgrep", "-x", "Mistty"], capture_output=True)
+                require(candidates.returncode in (0, 1), "GUI enumeration")
+                for candidate in candidates.stdout.split():
+                    self.teardown(int(candidate))
 
     def action(self, action):
         self.driver.write(action.encode() + b"\n")
@@ -176,6 +196,10 @@ def workspace():
         with fixture.gui() as pid:
             state = fixture.inspect()
             require(state["windows"] == [], "Empty attachment")
+            fixture.action("disconnect")
+            wait_for(lambda: fixture.inspect()["attachment"] not in ("", state["attachment"]),
+                     "Zero-window status and reconnect")
+            state = fixture.inspect()
             for item in ("New Window", "Reopen Closed Window", "Split Pane Horizontally",
                          "Quit and End All Sessions…"):
                 require(item in state["menus"], f"Missing menu {item}")
@@ -237,17 +261,22 @@ def native():
             wait_for(lambda: shown("fixture-ime") and shown("fixture-paste"), "IME and named-board paste")
             fixture.action("copy")
             wait_for(lambda: fixture.inspect()["copied"], "Copy action and selection validation")
+            fixture.action("search")
+            wait_for(lambda: fixture.inspect()["matches"] > 0, "Copy-mode search on native content")
+            fixture.action("leave-search")
             before_resize = fixture.inspect()["columns"]
             fixture.action("resize")
             wait_for(lambda: 0 < fixture.inspect()["columns"] < before_resize, "Display resize")
 
-            fixture.config.write_text("font_size=15\n[daemon]\nenabled=true\n")
+            fixture.config.write_text("font_size=15\n[daemon]\nenabled=true\n[ghostty]\ntheme=\"3024 Day\"\n")
             call("config", "reload")
             wait_for(lambda: fixture.inspect()["font"] == 15, "CLI reload")
+            wait_for(lambda: fixture.inspect()["background"] == "f7f7f7", "Native theme reload")
             fixture.config.write_text("font_size=13\n[daemon]\nenabled=true\n")
             fixture.action("reload")
             wait_for(lambda: fixture.inspect()["font"] == 13, "GUI reload")
 
+            wait_for(lambda: fixture.inspect()["background"] != "f7f7f7", "Native theme reset")
             call("tab", "create", "--session", "1", "--exec", "/bin/cat")
             wait_for(lambda: fixture.inspect()["mounted"] == [2], "Only selected tab mounted")
             call("pane", "run-command", "fixture-hidden", "--pane", "1")
@@ -296,7 +325,7 @@ def native():
             wait_for(lambda: fixture.inspect()["mounted"] == [4] and shown("fixture-ready"), "Input modes")
             fixture.action("key")
             wait_for(lambda: shown("fixture-key") and shown("fixture-mouse"), "Cursor and mouse modes")
-        print("PASS native render, input, copy, resize, reload, hidden writes, popup, viewport and reconnect")
+        print("PASS native render, input, copy, search, resize, theme reload, hidden writes, popup, viewport and reconnect")
     finally:
         fixture.cleanup()
 

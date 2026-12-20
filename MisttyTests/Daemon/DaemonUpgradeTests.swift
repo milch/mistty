@@ -117,7 +117,7 @@ final class DaemonUpgradeTests: XCTestCase {
         try await Task.sleep(for: .milliseconds(250))
         XCTAssertEqual(unlink(reserved), 0)
         let deadline = DispatchTime.now() + 1
-        while FileManager.default.fileExists(atPath: paths.gui) {
+        while [paths.gui, paths.cli].contains(where: { FileManager.default.fileExists(atPath: $0) }) {
             guard DispatchTime.now() < deadline else { throw DaemonFixture.Failure.timeout }
             try await Task.sleep(for: .milliseconds(10))
         }
@@ -159,7 +159,7 @@ final class DaemonUpgradeTests: XCTestCase {
         XCTAssertEqual(try launcher.status().action, .keepOwner)
         try XCTUnwrap(launcher.takeConnection()).close()
         let deadline = DispatchTime.now() + 5
-        while FileManager.default.fileExists(atPath: paths.gui) {
+        while [paths.gui, paths.cli].contains(where: { FileManager.default.fileExists(atPath: $0) }) {
             guard DispatchTime.now() < deadline else { throw DaemonFixture.Failure.timeout }
             usleep(10_000)
         }

@@ -86,12 +86,14 @@ struct RegistryProbe {
         [integrations]
         claude = false
         [ghostty]
-        env = ["OVERRIDE=toml", "MISTTY_PANE_ID=stale"]
+        env = ["OVERRIDE=toml", "MISTTY_PANE_ID=stale", "PWD=/stale"]
         shell-integration-features = "no-title,sudo"
         """
         try Data(toml.utf8).write(to: config.appendingPathComponent("config.toml"))
         let size = GridSize(columns: 110, rows: 27, pixelWidth: 900, pixelHeight: 550)
-        let request = LaunchRequest(pane: pane, directory: cwd, command: "ssh fixture", mode: .exec,
+        let link = root.appendingPathComponent("alias")
+        try files.createSymbolicLink(at: link, withDestinationURL: cwd)
+        let request = LaunchRequest(pane: pane, directory: link, command: "ssh fixture", mode: .exec,
                                     bundleURL: bundle, lastSize: size)
         let paths = DaemonPaths(fixtureRoot: root.path)
         let owner = try SocketOwner.acquire(paths: paths)
@@ -99,6 +101,10 @@ struct RegistryProbe {
         defer { withExtendedLifetime(listener) {} }
         let production = launcher(login: true, agent: paths.cli)
         let login = try production.prepare(request)
+        try files.removeItem(at: resources.appendingPathComponent("ghostty/shell-integration/zsh"))
+        guard try production.prepare(request).environment["ZDOTDIR"] == nil else {
+            throw POSIXError(.EINVAL)
+        }
         try files.removeItem(at: config.appendingPathComponent("config.toml"))
         try files.removeItem(at: resources.appendingPathComponent("shims"))
         try Data("""

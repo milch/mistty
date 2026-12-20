@@ -7,6 +7,25 @@ import XCTest
 final class WorkspaceReplicaTests: XCTestCase {
   private let directory = URL(filePath: "/private/tmp")
 
+  func testCommandFailuresHaveFeedbackWithoutRetry() async throws {
+    let model = WorkspaceModel(home: directory)
+    let replica = WorkspaceReplica()
+    var commands: [WorkspaceRequest] = []
+    try replica.attach(model.generated(.createWindow())) { event in
+      if case .command(let command) = event { commands.append(command) }
+      return true
+    }
+    replica.enqueue(.closeWindow(1))
+    try replica.reject(XCTUnwrap(commands.first).id, error: .invalidOperation)
+    XCTAssertNotNil(replica.commandMessage)
+    XCTAssertEqual(commands.count, 1)
+    let rejection = replica.commandMessage
+    for _ in 0...64 { replica.enqueue(.createWindow()) }
+    XCTAssertNotNil(replica.commandMessage)
+    XCTAssertNotEqual(rejection, replica.commandMessage)
+    XCTAssertEqual(commands.count, 2)
+  }
+
   func testSidebarTabSessionAndPopupIntentsUseDaemonState() async throws {
     let model = WorkspaceModel(home: directory)
     let initial = try model.generated(.createWindow())
