@@ -48,6 +48,17 @@ final class NativeRemoteSurface {
         withExtendedLifetime(callbacks) { ghostty_surface_free(surface) }
     }
 
+    @discardableResult
+    func copySelection(to destination: (String) -> Void) -> Bool {
+        var selection = ghostty_text_s()
+        guard ghostty_surface_read_selection(surface, &selection) else { return false }
+        defer { ghostty_surface_free_text(surface, &selection) }
+        guard let text = selection.text, selection.text_len > 0 else { return false }
+        let bytes = UnsafeRawBufferPointer(start: text, count: Int(selection.text_len))
+        destination(String(decoding: bytes, as: UTF8.self))
+        return true
+    }
+
     func feed(_ bytes: Data) -> Bool {
         bytes.withUnsafeBytes { raw in
             ghostty_surface_remote_feed(surface, raw.bindMemory(to: UInt8.self).baseAddress, raw.count)

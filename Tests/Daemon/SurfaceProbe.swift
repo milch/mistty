@@ -101,6 +101,16 @@ struct SurfaceProbe {
             ghostty_surface_set_focus(surface, false)
             ghostty_surface_set_focus(surface, true)
             precondition(remote.feed(Data("\u{1b}[6n\u{7}\u{1b}]2;ignored\u{7}\u{1b}]52;c;?\u{7}".utf8)))
+            let writes = "\u{1b}]52;c;QUJD\u{7}\u{1b}]5522;type=write\u{7}"
+                + "\u{1b}]5522;type=wdata:mime=dGV4dC9wbGFpbg==;QUJD\u{7}\u{1b}]5522;type=wdata\u{7}"
+            precondition(remote.feed(Data(writes.utf8)))
+            ghostty_app_tick(app)
+            var copies: [String] = []
+            precondition(!remote.copySelection { copies.append($0) })
+            let action = "select_all"
+            precondition(ghostty_surface_binding_action(surface, action, UInt(action.utf8.count)))
+            precondition(remote.copySelection { copies.append($0) })
+            precondition(copies == [expected])
             var key = ghostty_input_key_s()
             key.action = GHOSTTY_ACTION_PRESS
             key.keycode = 0

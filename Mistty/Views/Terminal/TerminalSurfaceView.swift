@@ -73,6 +73,10 @@ final class TerminalSurfaceView: NSView {
   @MainActor
   func runBindingAction(_ action: String) {
     guard let surface else { return }
+    if isRemoteSurface, action == "copy_to_clipboard" || action == "copy_to_clipboard:plain" {
+      _ = copyRemoteSelection()
+      return
+    }
     _ = ghostty_surface_binding_action(surface, action, UInt(action.utf8.count))
   }
 
@@ -587,9 +591,23 @@ final class TerminalSurfaceView: NSView {
     return true
   }
 
+  private func copyRemoteSelection() -> Bool {
+    guard let remote else { return false }
+    return remote.copySelection { text in
+      NSPasteboard.general.clearContents()
+      NSPasteboard.general.setString(text, forType: .string)
+    }
+  }
+
+  @objc func copy(_ sender: Any?) {
+    runBindingAction("copy_to_clipboard")
+  }
+
   override func keyDown(with event: NSEvent) {
     returnToPromptTask = nil
     guard surface != nil else { return }
+    if isRemoteSurface, event.modifierFlags.intersection([.command, .control, .option, .shift]) == .command,
+       event.charactersIgnoringModifiers == "c", copyRemoteSelection() { return }
 
     let action: ghostty_input_action_e =
       event.isARepeat ? GHOSTTY_ACTION_REPEAT : GHOSTTY_ACTION_PRESS
@@ -1010,5 +1028,13 @@ extension TerminalSurfaceView {
 
   private static func isSafeShellChar(_ c: Character) -> Bool {
     c.isLetter || c.isNumber || "_-./:@,+=".contains(c)
+  }
+}
+
+extension TerminalSurfaceView: NSMenuItemValidation {
+  func validateMenuItem(_ menuItem: NSMenuItem) -> Bool {
+    guard menuItem.action == #selector(copy(_:)) else { return true }
+    guard let surface else { return false }
+    return ghostty_surface_has_selection(surface)
   }
 }
