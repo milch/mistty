@@ -2,6 +2,7 @@ import SwiftUI
 
 struct TabBarView: View {
   @Bindable var session: MisttySession
+  var acceptsRename: () -> Bool = { true }
   var leadingInset: CGFloat = 0
 
   var body: some View {
@@ -11,13 +12,14 @@ struct TabBarView: View {
           ForEach(session.tabs) { tab in
             TabBarItem(
               tab: tab,
+              acceptsRename: acceptsRename,
               isActive: session.activeTab?.id == tab.id,
               // `[weak tab]` — same retention pattern as the pane
               // closures fixed in e44e17f. SwiftUI's view tree can
               // outlive `session.tabs.removeAll`, so a strong capture
               // here pins the tab (and through `tab.layout`, its
               // pane + libghostty surface).
-              onSelect: { [weak tab] in if let tab { session.activeTab = tab } },
+              onSelect: { [weak tab] in if let tab { session.selectTab(tab) } },
               onClose: { [weak tab] in if let tab { session.closeTab(tab) } }
             )
           }
@@ -42,6 +44,7 @@ struct TabBarView: View {
 
 struct TabBarItem: View {
   @Bindable var tab: MisttyTab
+  var acceptsRename: () -> Bool = { true }
   let isActive: Bool
   let onSelect: () -> Void
   let onClose: () -> Void
@@ -62,7 +65,7 @@ struct TabBarItem: View {
         TextField(
           "Tab name", text: $editText,
           onCommit: {
-            tab.customTitle = editText.isEmpty ? nil : editText
+            tab.rename(editText.isEmpty ? nil : editText)
             isEditing = false
           }
         )
@@ -95,7 +98,7 @@ struct TabBarItem: View {
     .cornerRadius(5)
     .onTapGesture { onSelect() }
     .onReceive(NotificationCenter.default.publisher(for: .misttyRenameTab)) { _ in
-      if isActive {
+      if isActive && acceptsRename() {
         editText = tab.displayTitle
         isEditing = true
       }

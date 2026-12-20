@@ -1,4 +1,5 @@
 import Foundation
+import MisttyShared
 
 @Observable
 @MainActor
@@ -33,12 +34,62 @@ final class MisttySession: Identifiable {
   @ObservationIgnored
   private(set) var popupIDGenerator: () -> Int
 
+  private let replica: WorkspaceReplica?
+
+  init(remote session: WorkspaceSession, replica: WorkspaceReplica) {
+    self.replica = replica
+    id = session.id
+    name = session.name
+    directory = session.directory
+    tabIDGenerator = { preconditionFailure("Only the daemon allocates IDs") }
+    paneIDGenerator = tabIDGenerator
+    popupIDGenerator = tabIDGenerator
+  }
+
+  func project(_ session: WorkspaceSession, panes: [PaneIdentity: MisttyPane]) {
+    guard let replica else { return }
+    name = session.name
+    customName = session.customName
+    directory = session.directory
+    sshCommand = session.sshCommand
+    lastActivatedAt = session.lastActivatedAt
+    let projected = session.tabs.map { value in
+      let tab = tabs.first { $0.id == value.id } ?? MisttyTab(remote: value, replica: replica)
+      tab.project(value, panes: panes)
+      return tab
+    }
+    if !tabs.elementsEqual(projected, by: { $0 === $1 }) { tabs = projected }
+    let selected = tabs.first { $0.id == session.activeTabID }
+    if activeTab !== selected { activeTab = selected }
+    let overlays = session.popups.compactMap { value -> PopupState? in
+      guard let pane = panes[value.pane.identity] else { return nil }
+      let popup = popups.first { $0.id == value.id && $0.pane === pane }
+        ?? PopupState(id: value.id, definition: value.definition, pane: pane)
+      popup.isVisible = value.id == session.activePopupID
+      return popup
+    }
+    if !popups.elementsEqual(overlays, by: { $0 === $1 }) { popups = overlays }
+    let visible = popups.first { $0.isVisible }
+    if activePopup !== visible { activePopup = visible }
+  }
+
+  func rename(_ value: String?) {
+    if let replica { replica.enqueue(.renameSession(id, value)) }
+    else { customName = value }
+  }
+
+  func selectTab(_ tab: MisttyTab) {
+    if let replica { replica.enqueue(.selectTab(tab.id)) }
+    else { activeTab = tab }
+  }
+
   init(
     id: Int, name: String, directory: URL, exec: String? = nil,
     customName: String? = nil,
     tabIDGenerator: @escaping () -> Int,
     paneIDGenerator: @escaping () -> Int, popupIDGenerator: @escaping () -> Int
   ) {
+    replica = nil
     self.id = id
     self.name = name
     self.customName = customName
@@ -50,6 +101,7 @@ final class MisttySession: Identifiable {
   }
 
   func addTab(exec: String? = nil) {
+    if let replica { replica.enqueue(.createTab(session: id, exec: exec)); return }
     let tab = MisttyTab(
       id: tabIDGenerator(), directory: directory, exec: exec, paneIDGenerator: paneIDGenerator)
     tabs.append(tab)
@@ -61,6 +113,7 @@ final class MisttySession: Identifiable {
   /// keep their live CWD. Subsequent `addTab` calls pick up the new
   /// directory.
   func setDirectory(_ newDirectory: URL) {
+    if let replica { replica.enqueue(.reparentSession(id, newDirectory)); return }
     let oldBasename = directory.lastPathComponent
     directory = newDirectory
     if customName == nil && name == oldBasename {
@@ -83,6 +136,7 @@ final class MisttySession: Identifiable {
   }
 
   func closeTab(_ tab: MisttyTab) {
+    if let replica { replica.enqueue(.closeTab(tab.id)); return }
     tabs.removeAll { $0.id == tab.id }
     if activeTab?.id == tab.id { activeTab = tabs.last }
     // Pane-move flows (join/break) detach the pane and only close the tab
@@ -94,10 +148,17 @@ final class MisttySession: Identifiable {
   /// Reorder tabs in place. Mirrors `WindowState.moveSessions` and is the
   /// hook `.onMove` calls when the user drags a sidebar tab row.
   func moveTabs(from source: IndexSet, to destination: Int) {
+    if let replica {
+      var ids = tabs.map(\.id)
+      ids.move(fromOffsets: source, toOffset: destination)
+      replica.enqueue(.reorderTabs(session: id, ids: ids))
+      return
+    }
     tabs.move(fromOffsets: source, toOffset: destination)
   }
 
   func togglePopup(definition: PopupDefinition) {
+    if let replica { replica.enqueue(.togglePopup(session: id, definition: definition)); return }
     // If popup already exists for this definition, toggle visibility
     if let existing = popups.first(where: { $0.definition.name == definition.name }) {
       if existing.isVisible {
@@ -127,6 +188,7 @@ final class MisttySession: Identifiable {
   }
 
   func openPopup(definition: PopupDefinition) {
+    if let replica { replica.enqueue(.openPopup(session: id, definition: definition)); return }
     if let existing = popups.first(where: { $0.definition.name == definition.name }) {
       if !existing.isVisible {
         activePopup?.isVisible = false
@@ -177,6 +239,7 @@ final class MisttySession: Identifiable {
   }
 
   func closePopup(_ popup: PopupState) {
+    if let replica { replica.enqueue(.closePopup(popup.id)); return }
     popups.removeAll { $0.id == popup.id }
     if activePopup?.id == popup.id { activePopup = nil }
     // Drop the popup's libghostty surface eagerly — see `MisttyTab.closePane`
@@ -194,11 +257,16 @@ final class MisttySession: Identifiable {
   }
 
   func hideActivePopup() {
+    if let replica {
+      if let activePopup { replica.enqueue(.hidePopup(activePopup.id)) }
+      return
+    }
     activePopup?.isVisible = false
     activePopup = nil
   }
 
   func nextTab() {
+    if let replica { replica.enqueue(.cycleTab(session: id, forward: true)); return }
     guard let current = activeTab,
       let index = tabs.firstIndex(where: { $0.id == current.id })
     else { return }
@@ -206,6 +274,7 @@ final class MisttySession: Identifiable {
   }
 
   func prevTab() {
+    if let replica { replica.enqueue(.cycleTab(session: id, forward: false)); return }
     guard let current = activeTab,
       let index = tabs.firstIndex(where: { $0.id == current.id })
     else { return }

@@ -61,6 +61,7 @@ extension WindowsStore {
   }
 
   func reviewFocusedPane() {
+    guard replica == nil else { return }
     guard attentionFocusAttempt == nil else { return }
     let paneID = viewedPaneID
     if let paneID, attentionPickerRestoringPaneID == paneID { return }
@@ -99,6 +100,19 @@ extension WindowsStore {
     resolved.window.activeSession?.hideActivePopup()
     if resolved.window.activeSession !== resolved.session {
       resolved.session.hideActivePopup()
+    }
+    if let replica {
+      replica.enqueue(.focusPane(resolved.pane.identity)) { [weak self, weak window, weak pane = resolved.pane] result in
+        guard let self, self.attentionFocusAttempt?.token == token else { return }
+        guard case .success = result else {
+          self.attentionFocusAttempt = nil
+          return
+        }
+        NSApp.activate(ignoringOtherApps: true)
+        window?.makeKeyAndOrderFront(nil)
+        self.finishAttentionFocus(token: token, pane: pane, window: window)
+      }
+      return
     }
     if let zoomed = resolved.tab.zoomedPane, zoomed !== resolved.pane {
       resolved.tab.zoomedPane = nil

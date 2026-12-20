@@ -1,6 +1,7 @@
 import Foundation
 import MisttyShared
 
+@Observable
 @MainActor
 final class WorkspaceReplica {
     private struct Pending {

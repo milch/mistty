@@ -56,8 +56,39 @@ final class WindowsStore {
   /// first constant to bump.
   private static let pendingRestoreDrainDelay: TimeInterval = 0.25
 
-  init() {
+  let replica: WorkspaceReplica?
+
+  func project(_ snapshot: WorkspaceState) {
+    guard let replica else { return }
+    let sessions = windows.flatMap(\.sessions)
+    let panes = sessions.flatMap { $0.tabs.flatMap(\.panes) + $0.popups.map(\.pane) }
+    var previous = Dictionary(uniqueKeysWithValues: panes.map { ($0.identity, $0) })
+    var current: [PaneIdentity: MisttyPane] = [:]
+    for value in snapshot.panes {
+      let pane = previous.removeValue(forKey: value.identity) ?? MisttyPane(remote: value.identity)
+      pane.project(value)
+      current[value.identity] = pane
+    }
+    for pane in previous.values { pane.releaseResources() }
+    let remaining = Set(snapshot.sessions.map(\.id))
+    for session in sessions where !remaining.contains(session.id) {
+      ClipboardPermissionCoordinator.shared.clearSession(session.id)
+    }
+    let projected = snapshot.windows.map { value in
+      let window = window(byId: value.id)
+        ?? WindowState(id: value.id, store: self, sidebarVisible: value.sidebarVisible)
+      window.project(value, panes: current, replica: replica)
+      return window
+    }
+    if !windows.elementsEqual(projected, by: { $0 === $1 }) { windows = projected }
+    let selected = windows.first { $0.id == snapshot.activeWindowID }
+    if selected !== activeWindow { activeWindow = selected }
+  }
+
+  init(replica: WorkspaceReplica? = nil) {
+    self.replica = replica
     observeDockBadge()
+    guard replica == nil else { return }
     // Mirror `NSApp.keyWindow` into `activeWindow` so IPC sentinels
     // (`active`, `sendKeys paneId=0`, `getText paneId=0`,
     // `focusPaneByDirection sessionId=0`) and the bell handler always see

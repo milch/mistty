@@ -154,6 +154,15 @@ final class TerminalSurfaceView: NSView {
   private(set) var remote: NativeRemoteSurface?
   var remotePaste: ((Data) -> Void)?
 
+  init(disconnected identity: PaneIdentity) {
+    isRemoteSurface = true
+    configuredPaddingX = Self.ghosttyDefaultPadding
+    configuredPaddingY = Self.ghosttyDefaultPadding
+    configuredPaddingBalance = false
+    super.init(frame: .zero)
+    setAccessibilityLabel("Disconnected pane \(identity.id)")
+  }
+
   init?(
     remoteApp: ghostty_app_t, frame: NSRect, scale: CGFloat, snapshot: SnapshotCut,
     write: @escaping @MainActor (Data) -> Void, geometry: @escaping @MainActor (GridSize) -> Void

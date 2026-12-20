@@ -506,21 +506,20 @@ final class SessionManagerViewModel {
       return
 
     case .runningSession(let session):
-      state.activeSession = session
+      state.selectSession(session)
 
     case .directory(let url):
-      state.createSession(name: url.lastPathComponent, directory: url)
+      state.startSession(name: url.lastPathComponent, directory: url)
 
     case .sshHost(let host):
       let config = MisttyConfig.load()
       let command = config.ssh.resolveCommand(for: host.alias)
       let fullCommand = "\(command) \(host.alias)"
-      let session = state.createSession(
+      state.startSession(
         name: host.alias,
         directory: FileManager.default.homeDirectoryForCurrentUser,
-        exec: fullCommand
+        sshCommand: fullCommand
       )
-      session.sshCommand = fullCommand
 
     case .newSession(let query, var directory, let createDir, let sshCommand):
       let fm = FileManager.default
@@ -533,12 +532,11 @@ final class SessionManagerViewModel {
       if let sshCommand {
         let hostname = query.drop(while: { $0 != " " }).dropFirst()
           .trimmingCharacters(in: .whitespaces)
-        let session = state.createSession(
+        state.startSession(
           name: hostname,
           directory: fm.homeDirectoryForCurrentUser,
-          exec: sshCommand
+          sshCommand: sshCommand
         )
-        session.sshCommand = sshCommand
       } else {
         // Create directory if needed (use withIntermediateDirectories: true
         // to handle race condition where directory was created between filter and confirm)
@@ -552,7 +550,7 @@ final class SessionManagerViewModel {
         // record it as customName so the sidebar shows it verbatim even if
         // the active pane's CWD changes later.
         let customName: String? = isPathLike ? nil : query
-        state.createSession(name: name, directory: directory, customName: customName)
+        state.startSession(name: name, directory: directory, customName: customName)
       }
 
       // Record frecency for the new session

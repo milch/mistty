@@ -68,6 +68,9 @@ final class WindowCommandRouter {
   }
 
   func dispatch(_ command: WindowCommand) {
+    if let replica = windowsStore.replica {
+      guard replica.isReady, NSApp?.keyWindow == nil || windowsStore.isTerminalWindowKey() else { return }
+    }
     let target = command == .nextAttention ? windowsStore.focusedWindow() : targetWindow()
     guard let target else { return }
     handlers[target.id]?(command)
@@ -133,5 +136,86 @@ final class WindowCommandRouter {
     bridge(.misttyMoveSessionUp) { _ in .moveSessionUp }
     bridge(.misttyMoveSessionDown) { _ in .moveSessionDown }
     bridge(.misttyToggleTabBar) { _ in .toggleTabBar }
+  }
+}
+
+@MainActor
+struct MisttyMenu {
+  let title: String
+  let chord: Chord?
+  let notification: Notification.Name
+  var info: [String: Any]? = nil
+
+  func perform(in store: WindowsStore) {
+    if [.misttyClosePane, .misttyCloseTab, .misttyCloseWindow].contains(notification),
+       !store.isTerminalWindowKey() {
+      NSApp.keyWindow?.performClose(nil)
+      return
+    }
+    NotificationCenter.default.post(name: notification, object: nil, userInfo: info)
+  }
+
+  static func groups(_ config: MisttyConfig) -> [[MisttyMenu]] {
+    func item(_ action: ShortcutAction, _ title: String) -> MisttyMenu {
+      MisttyMenu(title: title, chord: config.shortcuts.primary(for: action), notification: action.notificationName)
+    }
+
+    func indexed(_ session: Bool) -> [MisttyMenu] {
+      let modifiers = session ? config.shortcuts.sessionIndexModifier : config.shortcuts.tabIndexModifier
+      return (1...9).map { number in
+        MisttyMenu(
+          title: "Focus \(session ? "Session" : "Tab") \(number)",
+          chord: Chord(key: .character(Character("\(number)")), modifiers: modifiers),
+          notification: session ? .misttyFocusSessionByIndex : .misttyFocusTabByIndex,
+          info: ["index": number - 1])
+      }
+    }
+
+    let popups = config.popups.compactMap { popup -> MisttyMenu? in
+      guard let chord = popup.shortcutChord else { return nil }
+      return MisttyMenu(title: "Toggle \(popup.name)", chord: chord, notification: .misttyPopupToggle,
+                        info: ["name": popup.name])
+    }
+
+    return [
+      [
+        item(.toggleSidebar, "Toggle Sidebar"),
+        item(.toggleTabBar, "Toggle Tab Bar"),
+        item(.reloadConfig, "Reload Config"),
+        item(.newTab, "New Tab"),
+        item(.newTabPlain, "New Tab (Plain)"),
+        item(.splitHorizontal, "Split Pane Horizontally"),
+        item(.splitHorizontalPlain, "Split Pane Horizontally (Plain)"),
+        item(.splitVertical, "Split Pane Vertically"),
+        item(.splitVerticalPlain, "Split Pane Vertically (Plain)"),
+        item(.sessionManager, "Session Manager"),
+        item(.nextAttention, "Review Attention"),
+      ],
+      [
+        item(.closePane, "Close Pane"),
+        item(.closeTab, "Close Tab"),
+        item(.closeWindow, "Close Window"),
+        item(.reopenClosedWindow, "Reopen Closed Window"),
+        item(.windowMode, "Window Mode"),
+        item(.copyMode, "Copy Mode"),
+        item(.yankHints, "Yank Hints (Copy)"),
+        item(.yankHintsOpen, "Yank Hints (Open)"),
+        item(.yankHintsCursor, "Yank Hints (Cursor)"),
+      ],
+      [
+        item(.renameTab, "Rename Tab"),
+        item(.renameSession, "Rename Session"),
+        item(.reparentSession, "Change Session Directory…"),
+      ],
+      indexed(false) + indexed(true) + [
+        item(.nextTab, "Next Tab"),
+        item(.prevTab, "Previous Tab"),
+        item(.prevSession, "Previous Session"),
+        item(.nextSession, "Next Session"),
+        item(.swapSessionUp, "Move Session Up"),
+        item(.swapSessionDown, "Move Session Down"),
+      ],
+      popups,
+    ]
   }
 }

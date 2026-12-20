@@ -105,7 +105,7 @@ struct MisttyApp: App {
     ClipboardPermissionCoordinator.shared.start(windowsStore: _windowsStore.wrappedValue)
   }
 
-  private static func registerBundledFonts() {
+  static func registerBundledFonts() {
     guard
       let url = Bundle.main.url(
         forResource: "SymbolsNerdFontMono-Regular",
@@ -145,18 +145,7 @@ struct MisttyApp: App {
           DebugLog.shared.configure(enabled: configStore.config.debugLogging)
         }
         .onReceive(NotificationCenter.default.publisher(for: .misttyReloadConfig)) { _ in
-          do {
-            try MisttyConfig.reload()
-          } catch {
-            NSApp.activate(ignoringOtherApps: true)
-            let alert = NSAlert()
-            alert.alertStyle = .warning
-            alert.messageText = "Mistty could not reload config.toml"
-            alert.informativeText =
-              "\(describeTOMLParseError(error))\n\nFile: \(MisttyConfig.configURL.path)"
-            alert.addButton(withTitle: "OK")
-            alert.runModal()
-          }
+          Self.reloadConfig()
         }
         .onReceive(NotificationCenter.default.publisher(for: .misttyReopenClosedWindow)) { _ in
           guard let _ = windowsStore.reopenMostRecentClosed() else {
@@ -168,90 +157,7 @@ struct MisttyApp: App {
     }
     .windowStyle(.hiddenTitleBar)
     .commands {
-      CommandGroup(after: .toolbar) {
-        Divider()
-
-        menuButton(.toggleSidebar, "Toggle Sidebar")
-        menuButton(.toggleTabBar, "Toggle Tab Bar")
-        menuButton(.reloadConfig, "Reload Config")
-        menuButton(.newTab, "New Tab")
-        menuButton(.newTabPlain, "New Tab (Plain)")
-        menuButton(.splitHorizontal, "Split Pane Horizontally")
-        menuButton(.splitHorizontalPlain, "Split Pane Horizontally (Plain)")
-        menuButton(.splitVertical, "Split Pane Vertically")
-        menuButton(.splitVerticalPlain, "Split Pane Vertically (Plain)")
-        menuButton(.sessionManager, "Session Manager")
-        menuButton(.nextAttention, "Review Attention")
-
-        Divider()
-
-        closeMenuButton(.closePane, "Close Pane")
-        closeMenuButton(.closeTab, "Close Tab")
-        closeMenuButton(.closeWindow, "Close Window")
-        menuButton(.reopenClosedWindow, "Reopen Closed Window")
-        menuButton(.windowMode, "Window Mode")
-        menuButton(.copyMode, "Copy Mode")
-        menuButton(.yankHints, "Yank Hints (Copy)")
-        menuButton(.yankHintsOpen, "Yank Hints (Open)")
-        menuButton(.yankHintsCursor, "Yank Hints (Cursor)")
-
-        Divider()
-
-        menuButton(.renameTab, "Rename Tab")
-        menuButton(.renameSession, "Rename Session")
-        menuButton(.reparentSession, "Change Session Directory…")
-
-        Divider()
-
-        ForEach(1...9, id: \.self) { index in
-          Button("Focus Tab \(index)") {
-            NotificationCenter.default.post(
-              name: .misttyFocusTabByIndex,
-              object: nil,
-              userInfo: ["index": index - 1]
-            )
-          }
-          .keyboardShortcut(
-            KeyEquivalent(Character("\(index)")),
-            modifiers: configStore.config.shortcuts.tabIndexModifier.swiftUIModifiers)
-        }
-
-        ForEach(1...9, id: \.self) { index in
-          Button("Focus Session \(index)") {
-            NotificationCenter.default.post(
-              name: .misttyFocusSessionByIndex,
-              object: nil,
-              userInfo: ["index": index - 1]
-            )
-          }
-          .keyboardShortcut(
-            KeyEquivalent(Character("\(index)")),
-            modifiers: configStore.config.shortcuts.sessionIndexModifier.swiftUIModifiers)
-        }
-
-        menuButton(.nextTab, "Next Tab")
-        menuButton(.prevTab, "Previous Tab")
-        menuButton(.prevSession, "Previous Session")
-        menuButton(.nextSession, "Next Session")
-        menuButton(.swapSessionUp, "Move Session Up")
-        menuButton(.swapSessionDown, "Move Session Down")
-
-        Divider()
-
-        ForEach(Array(configStore.config.popups.enumerated()), id: \.offset) { _, popup in
-          if let chord = popup.shortcutChord {
-            let (key, mods) = chord.swiftUI()
-            Button("Toggle \(popup.name)") {
-              NotificationCenter.default.post(
-                name: .misttyPopupToggle,
-                object: nil,
-                userInfo: ["name": popup.name]
-              )
-            }
-            .keyboardShortcut(key, modifiers: mods)
-          }
-        }
-      }
+      MisttyCommands(windowsStore: windowsStore, configStore: configStore)
     }
 
     Settings {
@@ -267,83 +173,76 @@ struct MisttyApp: App {
     let style = configStore.config.ui.titleBarStyle
     DispatchQueue.main.async {
       for window in NSApplication.shared.windows {
-        switch style {
-        case .always:
-          // Show a standard title bar: visible title, no transparent
-          // titlebar, content does NOT extend under the title bar.
-          window.titleVisibility = .visible
-          window.titlebarAppearsTransparent = false
-          window.styleMask.remove(.fullSizeContentView)
-          window.standardWindowButton(.closeButton)?.isHidden = false
-          window.standardWindowButton(.miniaturizeButton)?.isHidden = false
-          window.standardWindowButton(.zoomButton)?.isHidden = false
-        case .hiddenWithLights:
-          window.titleVisibility = .hidden
-          window.titlebarAppearsTransparent = true
-          window.styleMask.insert(.fullSizeContentView)
-          window.standardWindowButton(.closeButton)?.isHidden = false
-          window.standardWindowButton(.miniaturizeButton)?.isHidden = false
-          window.standardWindowButton(.zoomButton)?.isHidden = false
-        case .hiddenNoLights:
-          window.titleVisibility = .hidden
-          window.titlebarAppearsTransparent = true
-          window.styleMask.insert(.fullSizeContentView)
-          window.standardWindowButton(.closeButton)?.isHidden = true
-          window.standardWindowButton(.miniaturizeButton)?.isHidden = true
-          window.standardWindowButton(.zoomButton)?.isHidden = true
-        }
+        Self.applyTitleBarStyle(style, to: window)
       }
     }
   }
 
-  @ViewBuilder
-  private func kbShortcut<V: View>(
-    _ action: ShortcutAction, on view: V
-  ) -> some View {
-    if let chord = configStore.config.shortcuts.primary(for: action) {
-      let (key, mods) = chord.swiftUI()
-      view.keyboardShortcut(key, modifiers: mods)
-    } else {
-      view
+  static func reloadConfig() {
+    do {
+      try MisttyConfig.reload()
+    } catch {
+      NSApp.activate(ignoringOtherApps: true)
+      let alert = NSAlert()
+      alert.alertStyle = .warning
+      alert.messageText = "Mistty could not reload config.toml"
+      alert.informativeText =
+        "\(describeTOMLParseError(error))\n\nFile: \(MisttyConfig.configURL.path)"
+      alert.addButton(withTitle: "OK")
+      alert.runModal()
     }
   }
 
-  /// Standard menu item: title + post the action's notification, with the
-  /// user-configured shortcut attached. Replaces 20+ hand-written
-  /// Button/post/kbShortcut triples that re-encoded the action→notification
-  /// mapping ShortcutAction.notificationName already owns.
-  @ViewBuilder
-  private func menuButton(_ action: ShortcutAction, _ title: String) -> some View {
-    kbShortcut(
-      action,
-      on: Button(title) {
-        NotificationCenter.default.post(name: action.notificationName, object: nil)
-      }
-    )
+  static func applyTitleBarStyle(_ style: TitleBarStyle, to window: NSWindow) {
+    switch style {
+    case .always:
+      // Show a standard title bar: visible title, no transparent
+      // titlebar, content does NOT extend under the title bar.
+      window.titleVisibility = .visible
+      window.titlebarAppearsTransparent = false
+      window.styleMask.remove(.fullSizeContentView)
+      window.standardWindowButton(.closeButton)?.isHidden = false
+      window.standardWindowButton(.miniaturizeButton)?.isHidden = false
+      window.standardWindowButton(.zoomButton)?.isHidden = false
+    case .hiddenWithLights:
+      window.titleVisibility = .hidden
+      window.titlebarAppearsTransparent = true
+      window.styleMask.insert(.fullSizeContentView)
+      window.standardWindowButton(.closeButton)?.isHidden = false
+      window.standardWindowButton(.miniaturizeButton)?.isHidden = false
+      window.standardWindowButton(.zoomButton)?.isHidden = false
+    case .hiddenNoLights:
+      window.titleVisibility = .hidden
+      window.titlebarAppearsTransparent = true
+      window.styleMask.insert(.fullSizeContentView)
+      window.standardWindowButton(.closeButton)?.isHidden = true
+      window.standardWindowButton(.miniaturizeButton)?.isHidden = true
+      window.standardWindowButton(.zoomButton)?.isHidden = true
+    }
   }
+}
 
-  /// Close Pane/Tab/Window share a guard: when a non-terminal window
-  /// (e.g. Settings) is key, let the system close that window instead of
-  /// routing the shortcut to the terminal.
-  @ViewBuilder
-  private func closeMenuButton(_ action: ShortcutAction, _ title: String) -> some View {
-    kbShortcut(
-      action,
-      on: Button(title) {
-        if windowsStore.isTerminalWindowKey() {
-          DebugLog.shared.log("cmdw", "menu \(title) → posting notification")
-          NotificationCenter.default.post(name: action.notificationName, object: nil)
-        } else {
-          DebugLog.shared.log(
-            "cmdw",
-            "menu \(title) → performClose on keyWindow=\(NSApp.keyWindow.map { "num=\($0.windowNumber) title=\"\($0.title)\"" } ?? "nil")"
-          )
-          NSApp.keyWindow?.performClose(nil)
+private struct MisttyCommands: Commands {
+  let windowsStore: WindowsStore
+  let configStore: ConfigStore
+
+  var body: some Commands {
+    let groups = MisttyMenu.groups(configStore.config)
+    CommandGroup(after: .toolbar) {
+      ForEach(groups.indices, id: \.self) { index in
+        Divider()
+        ForEach(groups[index], id: \.title) { item in
+          let button = Button(item.title) { item.perform(in: windowsStore) }
+          if let chord = item.chord {
+            let (key, modifiers) = chord.swiftUI()
+            button.keyboardShortcut(key, modifiers: modifiers)
+          } else {
+            button
+          }
         }
       }
-    )
+    }
   }
-
 }
 
 extension View {

@@ -1,5 +1,6 @@
 import AppKit
 import Foundation
+import MisttyShared
 
 @Observable
 @MainActor
@@ -9,7 +10,7 @@ final class WindowState {
   private(set) var sessions: [MisttySession] = []
   var activeSession: MisttySession? {
     didSet {
-      activeSession?.lastActivatedAt = Date()
+      if store.replica == nil { activeSession?.lastActivatedAt = Date() }
     }
   }
   /// Per-window sidebar visibility. Seeded from `config.sidebarVisible`
@@ -24,6 +25,33 @@ final class WindowState {
     self.id = id
     self.store = store
     self.sidebarVisible = sidebarVisible ?? MisttyConfig.current.sidebarVisible
+  }
+
+  func project(_ window: WorkspaceWindow, panes: [PaneIdentity: MisttyPane], replica: WorkspaceReplica) {
+    sidebarVisible = window.sidebarVisible
+    let projected = window.sessions.map { value in
+      let session = sessions.first { $0.id == value.id } ?? MisttySession(remote: value, replica: replica)
+      session.project(value, panes: panes)
+      return session
+    }
+    if !sessions.elementsEqual(projected, by: { $0 === $1 }) { sessions = projected }
+    let selected = sessions.first { $0.id == window.activeSessionID }
+    if selected !== activeSession { activeSession = selected }
+  }
+
+  func selectSession(_ session: MisttySession) {
+    if let replica = store.replica { replica.enqueue(.selectSession(session.id)) }
+    else { activeSession = session }
+  }
+
+  func startSession(name: String, directory: URL, customName: String? = nil, sshCommand: String? = nil) {
+    if let replica = store.replica {
+      replica.enqueue(.createSession(window: id, name: name, directory: directory,
+                                     customName: customName, sshCommand: sshCommand))
+    } else {
+      createSession(name: name, directory: directory, exec: sshCommand, customName: customName)
+        .sshCommand = sshCommand
+    }
   }
 
   // MARK: - Session lifecycle
@@ -48,6 +76,7 @@ final class WindowState {
   }
 
   func closeSession(_ session: MisttySession) {
+    if let replica = store.replica { replica.enqueue(.closeSession(session.id)); return }
     sessions.removeAll { $0.id == session.id }
     if activeSession?.id == session.id { activeSession = sessions.last }
     session.releaseAllResources()
@@ -64,6 +93,7 @@ final class WindowState {
   // MARK: - Navigation
 
   func nextSession() {
+    if let replica = store.replica { replica.enqueue(.cycleSession(window: id, forward: true)); return }
     guard let current = activeSession,
       let index = sessions.firstIndex(where: { $0.id == current.id }),
       sessions.count > 1
@@ -72,6 +102,7 @@ final class WindowState {
   }
 
   func prevSession() {
+    if let replica = store.replica { replica.enqueue(.cycleSession(window: id, forward: false)); return }
     guard let current = activeSession,
       let index = sessions.firstIndex(where: { $0.id == current.id }),
       sessions.count > 1
@@ -84,7 +115,7 @@ final class WindowState {
       let index = sessions.firstIndex(where: { $0.id == current.id }),
       index > 0
     else { return }
-    sessions.swapAt(index, index - 1)
+    moveSessions(from: IndexSet(integer: index), to: index - 1)
   }
 
   func moveActiveSessionDown() {
@@ -92,10 +123,16 @@ final class WindowState {
       let index = sessions.firstIndex(where: { $0.id == current.id }),
       index < sessions.count - 1
     else { return }
-    sessions.swapAt(index, index + 1)
+    moveSessions(from: IndexSet(integer: index), to: index + 2)
   }
 
   func moveSessions(from source: IndexSet, to destination: Int) {
+    if let replica = store.replica {
+      var ids = sessions.map(\.id)
+      ids.move(fromOffsets: source, toOffset: destination)
+      replica.enqueue(.reorderSessions(window: id, ids: ids))
+      return
+    }
     sessions.move(fromOffsets: source, toOffset: destination)
   }
 

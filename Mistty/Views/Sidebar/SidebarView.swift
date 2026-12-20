@@ -276,7 +276,7 @@ struct SessionRowView: View {
           TextField(
             "Session name", text: $editText,
             onCommit: {
-              session.customName = editText.isEmpty ? nil : editText
+              session.rename(editText.isEmpty ? nil : editText)
               finishEditing()
             }
           )
@@ -287,7 +287,7 @@ struct SessionRowView: View {
           .onExitCommand { finishEditing() }
           .onChange(of: editFocused) { _, focused in
             if !focused && isEditing {
-              session.customName = editText.isEmpty ? nil : editText
+              session.rename(editText.isEmpty ? nil : editText)
               finishEditing()
             }
           }
@@ -311,12 +311,12 @@ struct SessionRowView: View {
       .contentShape(Rectangle())
       .onTapGesture {
         if isEditing { return }
-        state.activeSession = session
+        state.selectSession(session)
       }
       .contextMenu {
         Button("Rename…") { beginEditing() }
         Button("Change Directory…") {
-          state.activeSession = session
+          state.selectSession(session)
           NotificationCenter.default.post(
             name: .misttyReparentSession,
             object: nil,
@@ -326,7 +326,7 @@ struct SessionRowView: View {
       }
       .onReceive(NotificationCenter.default.publisher(for: .misttyRenameSession)) { _ in
         // Only the active session opens its inline editor on the shortcut.
-        guard isActive else { return }
+        guard isActive, state.store.isActiveTerminalWindow(state: state) else { return }
         beginEditing()
       }
     }
@@ -381,7 +381,7 @@ struct SidebarTabRow: View {
         TextField(
           "Tab name", text: $editText,
           onCommit: {
-            tab.customTitle = editText.isEmpty ? nil : editText
+            tab.rename(editText.isEmpty ? nil : editText)
             finishEditing()
           }
         )
@@ -392,7 +392,7 @@ struct SidebarTabRow: View {
         .onExitCommand { finishEditing() }
         .onChange(of: editFocused) { _, focused in
           if !focused && isEditing {
-            tab.customTitle = editText.isEmpty ? nil : editText
+            tab.rename(editText.isEmpty ? nil : editText)
             finishEditing()
           }
         }
@@ -451,8 +451,8 @@ struct SidebarTabRow: View {
     .contentShape(Rectangle())
     .onTapGesture {
       if isEditing { return }
-      state.activeSession = session
-      session.activeTab = tab
+      if state.store.replica == nil { state.activeSession = session }
+      session.selectTab(tab)
     }
     .onDrag {
       // Tab id alone is enough — MisttyTab IDs are globally unique. The
@@ -481,7 +481,7 @@ struct SidebarTabRow: View {
       // When the tab bar is visible its TabBarItem owns the rename
       // editor. The sidebar only picks up the shortcut when the tab
       // bar is hidden, so the menu/shortcut works everywhere.
-      guard !tabBarVisible, isActiveTab else { return }
+      guard !tabBarVisible, isActiveTab, state.store.isActiveTerminalWindow(state: state) else { return }
       beginEditing()
     }
   }

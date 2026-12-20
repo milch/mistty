@@ -8,6 +8,7 @@ import MisttyShared
 final class MisttyPane: Identifiable {
   let id: Int
   let identity: PaneIdentity
+  let isDaemonBacked: Bool
   /// Directory passed to ghostty at surface creation. Doesn't track `cd`s.
   var directory: URL?
   /// Live CWD reported via OSC 7 / ghostty's `GHOSTTY_ACTION_PWD`. `nil` until
@@ -105,6 +106,20 @@ final class MisttyPane: Identifiable {
   init(id: Int) {
     self.id = id
     identity = PaneIdentity(id: id, instance: UUID())
+    isDaemonBacked = false
+  }
+
+  init(remote identity: PaneIdentity) {
+    self.identity = identity
+    id = identity.id
+    isDaemonBacked = true
+  }
+
+  func project(_ pane: WorkspacePane) {
+    directory = pane.directory
+    currentWorkingDirectory = pane.currentWorkingDirectory
+    processTitle = pane.processTitle
+    attention = pane.attention
   }
 
   func registerAgent(
@@ -234,6 +249,12 @@ final class MisttyPane: Identifiable {
   /// surviving SwiftUI view rebuilds.
   var surfaceView: TerminalSurfaceView {
     if let existing = _surfaceView { return existing }
+    if isDaemonBacked {
+      let view = TerminalSurfaceView(disconnected: identity)
+      view.pane = self
+      _surfaceView = view
+      return view
+    }
     // Restore-aware spawn dir: when a pane is materialized after state
     // restoration, currentWorkingDirectory holds the live CWD from save
     // time (where we want the new shell to come up). For fresh panes
@@ -286,6 +307,7 @@ final class MisttyPane: Identifiable {
   /// next runloop tick so the view has a chance to be hosted in a window
   /// (e.g. after a tab switch).
   func focusKeyboardInput() {
+    if isDaemonBacked && _surfaceView == nil { return }
     DispatchQueue.main.async { [surfaceView] in
       surfaceView.window?.makeFirstResponder(surfaceView)
     }

@@ -1,4 +1,5 @@
 import Foundation
+import MisttyShared
 
 @Observable
 @MainActor
@@ -50,7 +51,36 @@ final class MisttyTab: Identifiable {
   @ObservationIgnored
   private(set) var paneIDGenerator: () -> Int
 
+  private let replica: WorkspaceReplica?
+
+  init(remote tab: WorkspaceTab, replica: WorkspaceReplica) {
+    self.replica = replica
+    id = tab.id
+    directory = tab.directory
+    layout = tab.layout
+    paneIDGenerator = { preconditionFailure("Only the daemon allocates IDs") }
+  }
+
+  func project(_ tab: WorkspaceTab, panes byIdentity: [PaneIdentity: MisttyPane]) {
+    layout = tab.layout
+    let projected = tab.panes.compactMap { byIdentity[$0.identity] }
+    if !panes.elementsEqual(projected, by: { $0 === $1 }) { panes = projected }
+    let selected = pane(byID: tab.activePaneID)
+    if selected !== activePane { activePane = selected }
+    let zoomed = tab.zoomedPaneID.flatMap(pane(byID:))
+    if zoomed !== zoomedPane { zoomedPane = zoomed }
+    title = tab.activePane?.processTitle ?? "Shell"
+    customTitle = tab.customTitle
+    hasBell = tab.panes.contains { $0.bellSequence != nil }
+  }
+
+  func rename(_ value: String?) {
+    if let replica { replica.enqueue(.renameTab(id, value)) }
+    else { customTitle = value }
+  }
+
   init(id: Int, directory: URL? = nil, exec: String? = nil, paneIDGenerator: @escaping () -> Int) {
+    replica = nil
     self.id = id
     self.directory = directory
     self.paneIDGenerator = paneIDGenerator
@@ -63,6 +93,7 @@ final class MisttyTab: Identifiable {
   }
 
   init(id: Int, existingPane pane: MisttyPane, paneIDGenerator: @escaping () -> Int) {
+    replica = nil
     self.id = id
     self.directory = pane.directory
     self.paneIDGenerator = paneIDGenerator
@@ -92,8 +123,9 @@ final class MisttyTab: Identifiable {
     panes.first { $0.id == id }
   }
 
-  func splitActivePane(direction: SplitDirection) {
+  func splitActivePane(direction: SplitDirection, inheritSSH: Bool = false) {
     guard let activePane else { return }
+    if let replica { replica.enqueue(.split(activePane.identity, direction, inheritSSH: inheritSSH)); return }
     let newPane = MisttyPane(id: paneIDGenerator())
     // Inherit the focused pane's live CWD if the shell has reported one
     // (OSC 7); fall back to its initial directory, then the tab default.
@@ -135,6 +167,7 @@ final class MisttyTab: Identifiable {
   }
 
   func closePane(_ pane: MisttyPane) {
+    if let replica { replica.enqueue(.closePane(pane.identity)); return }
     detachPane(pane)
     // Force-release the libghostty surface + threads + IOSurfaces NOW.
     // SwiftUI's view-tree cache + AppKit's `_commonAwake` notification
@@ -159,11 +192,13 @@ final class MisttyTab: Identifiable {
   /// over writing `activePane` directly — the two must move together or the
   /// focus ring and first-responder desync.
   func focusPane(_ pane: MisttyPane) {
+    if let replica { replica.enqueue(.focusPane(pane.identity)); return }
     activePane = pane
     pane.focusKeyboardInput()
   }
 
   func applyStandardLayout(_ standardLayout: StandardLayout) {
+    if let replica { replica.enqueue(.standardLayout(tab: id, layout: standardLayout)); return }
     guard panes.count >= 2 else { return }
     zoomedPane = nil
     layout = PaneLayout(root: LayoutEngine.apply(standardLayout, to: panes))

@@ -10,6 +10,7 @@ struct ContentView: View {
   var configStore: ConfigStore
   @State private var tabBarOverride: TabBarVisibilityOverride = .auto
   @SceneStorage("sidebarWidth") var sidebarWidth: Double = 220
+  @State private var daemonSidebarWidth: CGFloat = 220
   @State var showingSessionManager = false
   @State private var sessionManagerVM: SessionManagerViewModel?
   @State private var eventMonitor: Any?
@@ -65,6 +66,13 @@ struct ContentView: View {
       .onChange(of: state.activeSession?.activeTab?.activePane?.id, initial: true) { _, _ in
         guard windowsStore.isActiveTerminalWindow(state: state) else { return }
         windowsStore.scheduleAttentionReview()
+      }
+      .onChange(of: state.activeSession?.activePopup?.pane.identity ?? state.activeSession?.activeTab?.activePane?.identity) { _, _ in
+        guard windowsStore.replica != nil, !showingSessionManager, directoryPickerVM == nil,
+              let window = windowsStore.trackedNSWindow(byId: state.id)?.window,
+              !AttentionFocus.hasTextResponder(in: window) else { return }
+        let pane = state.activeSession?.activePopup?.pane ?? state.activeSession?.activeTab?.activePane
+        pane?.focusKeyboardInput()
       }
   }
 
@@ -129,10 +137,10 @@ struct ContentView: View {
       guard let session = state.activeSession,
         index < session.tabs.count
       else { return }
-      session.activeTab = session.tabs[index]
+      session.selectTab(session.tabs[index])
     case .focusSession(let index):
       guard index < state.sessions.count else { return }
-      state.activeSession = state.sessions[index]
+      state.selectSession(state.sessions[index])
     case .nextTab:
       state.activeSession?.nextTab()
     case .prevTab:
@@ -181,7 +189,7 @@ struct ContentView: View {
         // window switches don't change activeTab.id, so we need this
         // additional hook for the cross-window case.
         guard newActive == state.id else { return }
-        if let tab = state.activeSession?.activeTab, tab.hasBell {
+        if windowsStore.replica == nil, let tab = state.activeSession?.activeTab, tab.hasBell {
           tab.hasBell = false
           windowsStore.updateDockBadge()
         }
@@ -202,7 +210,7 @@ struct ContentView: View {
         // window's active-tab bell. The isActiveTerminalWindow guard
         // makes only the focused window's ContentView act.
         guard windowsStore.isActiveTerminalWindow(state: state) else { return }
-        if let tab = state.activeSession?.activeTab, tab.hasBell {
+        if windowsStore.replica == nil, let tab = state.activeSession?.activeTab, tab.hasBell {
           tab.hasBell = false
           windowsStore.updateDockBadge()
         }
@@ -228,7 +236,7 @@ struct ContentView: View {
         clearHintShiftHeld()
       }
       .onChange(of: state.activeSession?.activeTab?.id) { _, _ in
-        state.activeSession?.activeTab?.hasBell = false
+        if windowsStore.replica == nil { state.activeSession?.activeTab?.hasBell = false }
         windowsStore.updateDockBadge()
         // Window mode is ephemeral (tmux-style prefix). When the user switches
         // away to a different session/tab, clear it from the tab we're leaving
@@ -297,7 +305,7 @@ struct ContentView: View {
           SidebarView(
             state: state,
             windowsStore: windowsStore,
-            width: Binding(
+            width: windowsStore.replica != nil ? $daemonSidebarWidth : Binding(
               get: { CGFloat(sidebarWidth) },
               set: { sidebarWidth = Double($0) }
             ),
@@ -317,6 +325,7 @@ struct ContentView: View {
               VStack(spacing: 0) {
                 TabBarView(
                   session: session,
+                  acceptsRename: { windowsStore.isActiveTerminalWindow(state: state) },
                   leadingInset:
                     (configStore.config.ui.titleBarStyle.hasTrafficLights && !state.sidebarVisible) ? 72 : 0
                 )
@@ -358,9 +367,16 @@ struct ContentView: View {
                   borderColor: configStore.config.ui.paneBorderColor,
                   borderWidth: CGFloat(configStore.config.ui.paneBorderWidth),
                   onClosePane: { pane in closePane(pane) },
-                  onSelectPane: { pane in tab.activePane = pane },
+                  onSelectPane: { pane in
+                    if windowsStore.replica != nil { tab.focusPane(pane) }
+                    else { tab.activePane = pane }
+                  },
                   onResizeBetween: { aRep, bRep, delta in
-                    tab.layout.resizeSplit(between: aRep, and: bRep, delta: delta)
+                    if let replica = windowsStore.replica {
+                      replica.enqueue(.resizeDivider(aRep.identity, bRep.identity, delta: delta))
+                    } else {
+                      tab.layout.resizeSplit(between: aRep, and: bRep, delta: delta)
+                    }
                   }
                 )
               }
@@ -417,6 +433,7 @@ struct ContentView: View {
         "view",
         "ContentView.onDisappear fired; scheduling stale-window sweep")
       DispatchQueue.main.async { [windowsStore] in
+        guard windowsStore.replica == nil else { return }
         for tracked in windowsStore.trackedNSWindows {
           guard let window = tracked.window, !window.isVisible else { continue }
           DebugLog.shared.log(
@@ -591,7 +608,9 @@ struct ContentView: View {
     guard let session = state.activeSession,
       let tab = session.activeTab
     else { return }
-    if inheritSsh, let sshCommand = session.sshCommand {
+    if windowsStore.replica != nil {
+      tab.splitActivePane(direction: direction, inheritSSH: inheritSsh)
+    } else if inheritSsh, let sshCommand = session.sshCommand {
       let pane = MisttyPane(id: tab.paneIDGenerator())
       pane.directory = session.directory
       pane.command = sshCommand
@@ -618,6 +637,7 @@ struct ContentView: View {
   }
 
   private func returnFocusToActivePane() {
+    if windowsStore.replica != nil && state.activeSession?.activePopup != nil { return }
     state.activeSession?.activeTab?.activePane?.focusKeyboardInput()
   }
 
@@ -641,6 +661,7 @@ struct ContentView: View {
     let config = MisttyConfig.load()
     guard let definition = config.popups.first(where: { $0.name == name }) else { return }
     session.togglePopup(definition: definition)
+    guard windowsStore.replica == nil else { return }
     if let popup = session.activePopup, popup.isVisible {
       popup.pane.focusKeyboardInput()
     }
@@ -668,7 +689,8 @@ struct ContentView: View {
       // itself rather than no-op'ing. Without this, an empty window can
       // only be closed via the menu bar's red traffic light.
       let tracked = windowsStore.trackedNSWindows.first { $0.state?.id == state.id }
-      tracked?.window?.close()
+      if windowsStore.replica != nil { tracked?.window?.performClose(nil) }
+      else { tracked?.window?.close() }
       return
     }
     closePane(pane)
@@ -738,6 +760,7 @@ struct ContentView: View {
   }
 
   private func handleSetTitle(_ notification: Notification) {
+    guard windowsStore.replica == nil else { return }
     guard let paneID = notification.userInfo?["paneID"] as? Int,
       let raw = notification.userInfo?["title"] as? String,
       let title = TerminalTitle.sanitized(raw)
@@ -748,6 +771,7 @@ struct ContentView: View {
   }
 
   private func handlePwd(_ notification: Notification) {
+    guard windowsStore.replica == nil else { return }
     guard let paneID = notification.userInfo?["paneID"] as? Int,
       let pwd = notification.userInfo?["pwd"] as? String,
       !pwd.isEmpty
@@ -758,6 +782,7 @@ struct ContentView: View {
   }
 
   private func handleRingBell(_ notification: Notification) {
+    guard windowsStore.replica == nil else { return }
     guard let paneID = notification.userInfo?["paneID"] as? Int,
       let resolved = windowsStore.pane(byId: paneID)
     else { return }
@@ -787,6 +812,7 @@ struct ContentView: View {
   }
 
   private func handleCloseSurface(_ notification: Notification) {
+    guard windowsStore.replica == nil else { return }
     guard let paneID = notification.userInfo?["paneID"] as? Int else { return }
     // Check if this is a popup pane. Always fully close — the `close_on_exit`
     // flag only controls whether ghostty keeps the pane open to show "press
@@ -984,6 +1010,10 @@ struct ContentView: View {
     sourceTab.windowModeState = .inactive
     removeWindowModeMonitor()
 
+    if let replica = windowsStore.replica {
+      replica.enqueue(.movePane(pane.identity, toTab: targetTab.id, direction: .horizontal))
+      return
+    }
     sourceTab.detachPane(pane)
     if sourceTab.panes.isEmpty { session.closeTab(sourceTab) }
     targetTab.addExistingPane(pane, direction: .horizontal)
@@ -1000,6 +1030,7 @@ struct ContentView: View {
     tab.windowModeState = .inactive
     removeWindowModeMonitor()
 
+    if let replica = windowsStore.replica { replica.enqueue(.breakPane(pane.identity)); return }
     tab.detachPane(pane)
     if tab.panes.isEmpty { session.closeTab(tab) }
     session.addTabWithPane(pane)
@@ -1007,6 +1038,10 @@ struct ContentView: View {
 
   private func toggleZoom() {
     guard let tab = state.activeSession?.activeTab else { return }
+    if let replica = windowsStore.replica {
+      if let pane = tab.activePane { replica.enqueue(.toggleZoom(pane.identity)) }
+      return
+    }
     if tab.zoomedPane != nil {
       tab.zoomedPane = nil
     } else {
@@ -1018,6 +1053,7 @@ struct ContentView: View {
     guard let tab = state.activeSession?.activeTab,
       let current = tab.activePane
     else { return }
+    if let replica = windowsStore.replica { replica.enqueue(.swap(current.identity, direction)); return }
     tab.layout.swapPane(current, direction: direction)
   }
 
@@ -1034,6 +1070,7 @@ struct ContentView: View {
     guard let tab = state.activeSession?.activeTab,
       let pane = tab.activePane
     else { return }
+    if let replica = windowsStore.replica { replica.enqueue(.rotate(pane.identity)); return }
     tab.layout.rotateDirection(containing: pane)
   }
 
@@ -1057,6 +1094,10 @@ struct ContentView: View {
     guard let tab = state.activeSession?.activeTab,
       let pane = tab.activePane
     else { return }
+    if let replica = windowsStore.replica {
+      replica.enqueue(.resizeCells(pane.identity, cells: cells, along: direction))
+      return
+    }
     let surfaceView = pane.surfaceView
     let paneBounds = surfaceView.bounds
     guard let metrics = surfaceView.gridMetrics(),
