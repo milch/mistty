@@ -37,7 +37,7 @@ public final class Handshake: Sendable {
         }
     }
 
-    public static let codec = "ghostty-83fb95624-patches-39360415e34aaa76-native-ReleaseFast-app-runtime-none-lib-vt-v1"
+    public static let codec = "ghostty-83fb95624-patches-d6bdbefdefbde0b4-native-ReleaseFast-app-runtime-none-lib-vt-v1"
     public static let maxSize = 4096
     public let epoch = UUID()
     private let current = OSAllocatedUnfairLock<UUID?>(initialState: nil)

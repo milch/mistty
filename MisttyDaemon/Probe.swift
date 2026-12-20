@@ -10,6 +10,7 @@ enum Probe {
         let limit: Int?
         let pty: Bool?
         let stream: Bool?
+        let snapshot: Bool?
     }
 
     private struct Response: Encodable {
@@ -50,6 +51,10 @@ enum Probe {
                     response.deferred.append(true)
                 }
             }
+        }
+        if request.snapshot == true {
+            try FileHandle.standardOutput.write(contentsOf: terminal.snapshot())
+            return
         }
         response.text = try terminal.text()
         try FileHandle.standardOutput.write(contentsOf: JSONEncoder().encode(response) + [10])

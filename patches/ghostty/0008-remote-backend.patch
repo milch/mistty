@@ -1,0 +1,742 @@
+diff --git a/include/ghostty.h b/include/ghostty.h
+index 02fee3f85..aa6a4afbe 100644
+--- a/include/ghostty.h
++++ b/include/ghostty.h
+@@ -1175,6 +1175,20 @@ GHOSTTY_API void ghostty_app_set_color_scheme(ghostty_app_t, ghostty_color_schem
+ 
+ GHOSTTY_API ghostty_surface_config_s ghostty_surface_config_new();
+ 
++typedef struct {
++  void* context;
++  void (*write)(void*, const uint8_t*, size_t);
++  void (*geometry)(void*, ghostty_surface_size_s);
++} ghostty_remote_callbacks_s;
++
++GHOSTTY_API ghostty_surface_t ghostty_surface_new_remote(ghostty_app_t,
++                                                         const ghostty_surface_config_s*,
++                                                         const uint8_t*,
++                                                         size_t,
++                                                         const ghostty_remote_callbacks_s*);
++GHOSTTY_API bool ghostty_surface_remote_feed(ghostty_surface_t, const uint8_t*, size_t);
++GHOSTTY_API bool ghostty_surface_remote_resize(ghostty_surface_t, ghostty_surface_size_s);
++
+ GHOSTTY_API ghostty_surface_t ghostty_surface_new(ghostty_app_t,
+                                                      const ghostty_surface_config_s*);
+ GHOSTTY_API void ghostty_surface_free(ghostty_surface_t);
+diff --git a/src/Surface.zig b/src/Surface.zig
+index 369bb2399..07fa209ac 100644
+--- a/src/Surface.zig
++++ b/src/Surface.zig
+@@ -481,6 +481,18 @@ pub fn init(
+     app: *App,
+     rt_app: *apprt.runtime.App,
+     rt_surface: *apprt.runtime.Surface,
++) !void {
++    return self.initWithRemote(alloc, config_original, app, rt_app, rt_surface, null);
++}
++
++pub fn initWithRemote(
++    self: *Surface,
++    alloc: Allocator,
++    config_original: *const configpkg.Config,
++    app: *App,
++    rt_app: *apprt.runtime.App,
++    rt_surface: *apprt.runtime.Surface,
++    remote: ?termio.backend.Remote.Init,
+ ) !void {
+     // Apply our conditional state. If we fail to apply the conditional state
+     // then we log and attempt to move forward with the old config.
+@@ -649,7 +661,7 @@ pub fn init(
+     };
+ 
+     // The command we're going to execute
+-    const command: ?configpkg.Command = command: {
++    const command: ?configpkg.Command = if (remote != null) null else command: {
+         if (app.first) {
+             if (config.@"initial-command") |command| {
+                 break :command command;
+@@ -662,43 +674,45 @@ pub fn init(
+     // This separate block ({}) is important because our errdefers must
+     // be scoped here to be valid.
+     {
+-        // Exec.init takes ownership of the env even if it fails, so the
+-        // errdefer for it must not reach past the call.
+-        const env = termio_env: {
+-            var env = rt_surface.defaultTermioEnv() catch |err| env: {
+-                // If an error occurs, we don't want to block surface startup.
+-                log.warn("error getting env map for surface err={}", .{err});
+-                break :env global.environMap() catch std.process.Environ.Map.init(alloc);
++        var backend: termio.Backend = if (remote) |r| .{ .remote = r.callbacks } else backend: {
++            // Exec.init takes ownership of the env even if it fails, so the
++            // errdefer for it must not reach past the call.
++            const env = termio_env: {
++                var env = rt_surface.defaultTermioEnv() catch |err| env: {
++                    // If an error occurs, we don't want to block surface startup.
++                    log.warn("error getting env map for surface err={}", .{err});
++                    break :env global.environMap() catch std.process.Environ.Map.init(alloc);
++                };
++                errdefer env.deinit();
++
++                // don't leak GHOSTTY_LOG to any subprocesses
++                _ = env.orderedRemove("GHOSTTY_LOG");
++
++                var buf: [18]u8 = undefined;
++                try env.put(
++                    "GHOSTTY_SURFACE_ID",
++                    std.mem.print(&buf, "0x{x:0>16}", .{self.id}) catch unreachable,
++                );
++
++                break :termio_env env;
+             };
+-            errdefer env.deinit();
+ 
+-            // don't leak GHOSTTY_LOG to any subprocesses
+-            _ = env.orderedRemove("GHOSTTY_LOG");
+-
+-            var buf: [18]u8 = undefined;
+-            try env.put(
+-                "GHOSTTY_SURFACE_ID",
+-                std.mem.print(&buf, "0x{x:0>16}", .{self.id}) catch unreachable,
+-            );
+-
+-            break :termio_env env;
++            // Initialize our IO backend
++            break :backend .{ .exec = try termio.Exec.init(alloc, .{
++                .command = command,
++                .env = env,
++                .env_override = config.env,
++                .shell_integration = config.@"shell-integration",
++                .shell_integration_features = config.@"shell-integration-features",
++                .cursor_blink = config.@"cursor-style-blink",
++                .working_directory = if (config.@"working-directory") |wd| wd.value() else null,
++                .resources_dir = global.resourcesDir().host(),
++                .term = config.term,
++                .rt_pre_exec_info = .init(config),
++                .rt_post_fork_info = .init(config),
++            }) };
+         };
+-
+-        // Initialize our IO backend
+-        var io_exec = try termio.Exec.init(alloc, .{
+-            .command = command,
+-            .env = env,
+-            .env_override = config.env,
+-            .shell_integration = config.@"shell-integration",
+-            .shell_integration_features = config.@"shell-integration-features",
+-            .cursor_blink = config.@"cursor-style-blink",
+-            .working_directory = if (config.@"working-directory") |wd| wd.value() else null,
+-            .resources_dir = global.resourcesDir().host(),
+-            .term = config.term,
+-            .rt_pre_exec_info = .init(config),
+-            .rt_post_fork_info = .init(config),
+-        });
+-        errdefer io_exec.deinit();
++        errdefer backend.deinit();
+ 
+         // Initialize our IO mailbox
+         var io_mailbox = try termio.Mailbox.initSPSC(alloc);
+@@ -712,13 +726,13 @@ pub fn init(
+             .size = size,
+             .full_config = config,
+             .config = io_config,
+-            .backend = .{ .exec = io_exec },
++            .backend = backend,
+             .mailbox = io_mailbox,
+             .renderer_state = &self.renderer_state,
+             .renderer_wakeup = render_thread.wakeup,
+             .renderer_mailbox = render_thread.mailbox,
+             .surface_mailbox = .{ .surface = self, .app = app_mailbox },
+-        });
++        }, if (remote) |r| r.decoded else null);
+     }
+     // Outside the block, IO has now taken ownership of our temporary state
+     // so we can just defer this and not the subcomponents.
+@@ -748,7 +762,7 @@ pub fn init(
+     // init stuff we should get rid of this. But this is required because
+     // sizeCallback does retina-aware stuff we don't do here and don't want
+     // to duplicate.
+-    try self.resize(self.size.screen);
++    if (remote == null) try self.resize(self.size.screen);
+ 
+     // Start our renderer thread
+     self.renderer_thr = try std.Thread.spawn(
+@@ -916,6 +930,26 @@ fn queueIo(
+         }
+     }
+ 
++    if (self.io.backend == .remote) {
++        const remote = self.io.backend.remote;
++        if (msg.writeBytes()) |bytes| {
++            defer msg.deinit();
++            if (mutex == .unlocked) self.renderer_state.mutex.lockUncancelable(global.io());
++            const linefeed = self.io.terminal.modes.get(.linefeed);
++            if (mutex == .unlocked) self.renderer_state.mutex.unlock(global.io());
++            if (linefeed and std.mem.indexOfScalar(u8, bytes, '\r') != null) {
++                const converted = std.mem.replaceOwned(u8, self.alloc, bytes, "\r", "\r\n") catch return;
++                defer self.alloc.free(converted);
++                return remote.write(remote.context, converted.ptr, converted.len);
++            }
++            return remote.write(remote.context, bytes.ptr, bytes.len);
++        }
++        switch (msg) {
++            .resize => |size| return remote.propose(size),
++            .focused, .visibility_report, .color_scheme_report, .size_report => return,
++            else => {},
++        }
++    }
+     self.io.queueMessage(msg, mutex);
+ }
+ 
+@@ -1386,6 +1420,7 @@ fn childExitedAbnormally(
+     // Build up our command for the error message
+     const command = try std.mem.join(alloc, " ", switch (self.io.backend) {
+         .exec => |*exec| exec.subprocess.args,
++        .remote => return,
+     });
+     const runtime_str = try alloc.print("{d} ms", .{info.runtime_ms});
+ 
+@@ -6351,6 +6386,7 @@ fn completeClipboardPasteEvent(
+ ) !bool {
+     if (self.readonly) return false;
+ 
++    if (self.io.backend == .remote) return false;
+     const kitty_clipboard = terminal.kitty.clipboard;
+     const location: terminal.clipboard.Location = switch (clipboard) {
+         .standard => .standard,
+@@ -6377,7 +6413,7 @@ fn completeClipboardPasteEvent(
+         .alloc = self.alloc,
+         .writer = &aw.writer,
+         .kitty_clipboard = .{
+-            .grants = &self.io.terminal_stream.handler.kitty_clipboard_grants,
++            .grants = &self.io.terminal_stream.exec.handler.kitty_clipboard_grants,
+             .io = global.io(),
+         },
+     }, .{
+diff --git a/src/apprt/embedded.zig b/src/apprt/embedded.zig
+index bf07bd08c..eb62de4ef 100644
+--- a/src/apprt/embedded.zig
++++ b/src/apprt/embedded.zig
+@@ -16,6 +16,7 @@ const input = @import("../input.zig");
+ const internal_os = @import("../os/main.zig");
+ const renderer = @import("../renderer.zig");
+ const terminal = @import("../terminal/main.zig");
++const Remote = @import("../termio.zig").backend.Remote;
+ const CoreApp = @import("../App.zig");
+ const CoreInspector = @import("../inspector/main.zig").Inspector;
+ const CoreSurface = @import("../Surface.zig");
+@@ -275,13 +276,13 @@ pub const App = struct {
+     }
+ 
+     /// Create a new surface for the app.
+-    fn newSurface(self: *App, opts: Surface.Options) !*Surface {
++    fn newSurface(self: *App, opts: Surface.Options, remote: ?Remote.Init) !*Surface {
+         // Grab a surface allocation because we're going to need it.
+         var surface = try self.core_app.alloc.create(Surface);
+         errdefer self.core_app.alloc.destroy(surface);
+ 
+         // Create the surface
+-        try surface.init(self, opts);
++        try surface.init(self, opts, remote);
+         errdefer surface.deinit();
+ 
+         return surface;
+@@ -451,6 +452,7 @@ pub const Surface = struct {
+     core_surface: CoreSurface,
+     content_scale: apprt.ContentScale,
+     size: apprt.SurfaceSize,
++    initial_remote_size: bool = false,
+     cursor_pos: apprt.CursorPos,
+     inspector: ?*Inspector = null,
+ 
+@@ -501,7 +503,7 @@ pub const Surface = struct {
+         context: apprt.surface.NewSurfaceContext = .window,
+     };
+ 
+-    pub fn init(self: *Surface, app: *App, opts: Options) !void {
++    pub fn init(self: *Surface, app: *App, opts: Options, remote: ?Remote.Init) !void {
+         self.* = .{
+             .app = app,
+             .platform = try .init(opts.platform_tag, opts.platform),
+@@ -512,6 +514,7 @@ pub const Surface = struct {
+                 .y = @floatCast(opts.scale_factor),
+             },
+             .size = .{ .width = 800, .height = 600 },
++            .initial_remote_size = remote != null,
+             .cursor_pos = .{ .x = -1, .y = -1 },
+         };
+ 
+@@ -621,12 +624,13 @@ pub const Surface = struct {
+ 
+         // Initialize our surface right away. We're given a view that is
+         // ready to use.
+-        try self.core_surface.init(
++        try self.core_surface.initWithRemote(
+             app.core_app.alloc,
+             &config,
+             app.core_app,
+             app,
+             self,
++            remote,
+         );
+         errdefer self.core_surface.deinit();
+ 
+@@ -1035,7 +1039,12 @@ pub const Surface = struct {
+         // if the size did not actually change (SwiftUI). We check
+         // that the size actually changed from what we last recorded
+         // since resizes are expensive.
+-        if (self.size.width == width and self.size.height == height) return;
++        const initial = self.initial_remote_size;
++        self.initial_remote_size = false;
++        if (self.size.width == width and self.size.height == height) {
++            if (initial) self.core_surface.io.backend.remote.propose(self.core_surface.size);
++            return;
++        }
+ 
+         self.size = .{
+             .width = width,
+@@ -1547,14 +1556,7 @@ pub const CAPI = struct {
+         }
+     };
+ 
+-    const SurfaceSize = extern struct {
+-        columns: u16,
+-        rows: u16,
+-        width_px: u32,
+-        height_px: u32,
+-        cell_width_px: u32,
+-        cell_height_px: u32,
+-    };
++    const SurfaceSize = Remote.Size;
+ 
+     // ghostty_clipboard_content_s
+     //
+@@ -1867,7 +1869,48 @@ pub const CAPI = struct {
+         app: *App,
+         opts: *const apprt.Surface.Options,
+     ) !*Surface {
+-        return try app.newSurface(opts.*);
++        return try app.newSurface(opts.*, null);
++    }
++
++    export fn ghostty_surface_new_remote(
++        app: *App,
++        opts: *const Surface.Options,
++        bytes: ?[*]const u8,
++        len: usize,
++        callbacks: *const Remote,
++    ) ?*Surface {
++        const alloc = app.core_app.alloc;
++        if (len > 128 * 1024 * 1024) return null;
++        var reader: std.Io.Reader = .fixed((bytes orelse return null)[0..len]);
++        var decoded = terminal.snapshot.decodeExact(alloc, global.io(), &reader, .{
++            .max_continuation_bytes = 65 * 1024 * 1024,
++        }) catch return null;
++        defer decoded.deinit(alloc);
++        return app.newSurface(opts.*, .{ .callbacks = callbacks.*, .decoded = &decoded }) catch null;
++    }
++
++    export fn ghostty_surface_remote_feed(surface: *Surface, bytes: ?[*]const u8, len: usize) bool {
++        const io = &surface.core_surface.io;
++        if (io.backend != .remote) return false;
++        if (len != 0) io.processOutput((bytes orelse return false)[0..len]);
++        return true;
++    }
++
++    export fn ghostty_surface_remote_resize(surface: *Surface, size: SurfaceSize) bool {
++        const io = &surface.core_surface.io;
++        if (io.backend != .remote or size.columns == 0 or size.rows == 0) return false;
++        io.renderer_state.mutex.lockUncancelable(global.io());
++        defer io.renderer_state.mutex.unlock(global.io());
++        io.terminal.resize(io.alloc, .{
++            .cols = size.columns,
++            .rows = size.rows,
++            .cell_size_px = .{
++                .width = size.width_px / size.columns,
++                .height = size.height_px / size.rows,
++            },
++        }) catch return false;
++        io.renderer_wakeup.notify() catch return false;
++        return true;
+     }
+ 
+     export fn ghostty_surface_free(ptr: *Surface) void {
+@@ -2036,7 +2079,12 @@ pub const CAPI = struct {
+ 
+     /// Return the size information a surface has.
+     export fn ghostty_surface_size(surface: *Surface) SurfaceSize {
+-        const grid_size = surface.core_surface.size.grid();
++        const io = &surface.core_surface.io;
++        const grid_size = if (io.backend == .remote) grid: {
++            io.renderer_state.mutex.lockUncancelable(global.io());
++            defer io.renderer_state.mutex.unlock(global.io());
++            break :grid renderer.GridSize{ .columns = io.terminal.cols, .rows = io.terminal.rows };
++        } else surface.core_surface.size.grid();
+         return .{
+             .columns = grid_size.columns,
+             .rows = grid_size.rows,
+diff --git a/src/termio/Termio.zig b/src/termio/Termio.zig
+index 49bd6e0cd..22c2c67b1 100644
+--- a/src/termio/Termio.zig
++++ b/src/termio/Termio.zig
+@@ -63,7 +63,10 @@ mailbox: termio.Mailbox,
+ 
+ /// The stream parser. This parses the stream of escape codes and so on
+ /// from the child process and calls callbacks in the stream handler.
+-terminal_stream: StreamHandler.Stream,
++terminal_stream: union(termio.backend.Kind) {
++    exec: StreamHandler.Stream,
++    remote: terminalpkg.TerminalStream,
++},
+ 
+ /// Last time the cursor was reset. This is used to prevent message
+ /// flooding with cursor resets.
+@@ -251,7 +254,36 @@ pub const DerivedConfig = struct {
+ ///
+ /// This will also start the child process if the termio is configured
+ /// to run a child process.
+-pub fn init(self: *Termio, alloc: Allocator, opts: termio.Options) !void {
++pub fn init(
++    self: *Termio,
++    alloc: Allocator,
++    opts: termio.Options,
++    decoded: ?*terminalpkg.snapshot.Decoded,
++) !void {
++    if (decoded) |snapshot| {
++        self.* = .{
++            .alloc = alloc,
++            .terminal = undefined,
++            .config = opts.config,
++            .renderer_state = opts.renderer_state,
++            .renderer_wakeup = opts.renderer_wakeup,
++            .renderer_mailbox = opts.renderer_mailbox,
++            .surface_mailbox = opts.surface_mailbox,
++            .size = opts.size,
++            .backend = opts.backend,
++            .mailbox = opts.mailbox,
++            .terminal_stream = undefined,
++        };
++        self.terminal = snapshot.toOwned();
++        errdefer self.terminal.deinit(alloc);
++        self.terminal_stream = .{ .remote = try @import("stream_handler.zig").restoreRemoteStream(
++            alloc,
++            &self.terminal,
++            snapshot.continuation,
++        ) };
++        return;
++    }
++
+     // The default terminal modes based on our config.
+     const default_modes: terminalpkg.ModePacked = modes: {
+         var modes: terminalpkg.ModePacked = .{};
+@@ -343,24 +375,24 @@ pub fn init(self: *Termio, alloc: Allocator, opts: termio.Options) !void {
+         .size = opts.size,
+         .backend = backend,
+         .mailbox = opts.mailbox,
+-        .terminal_stream = .init(.{
++        .terminal_stream = .{ .exec = .init(.{
+             .allocator = alloc,
+             .handler = handler,
+             .osc_unknown_max_bytes = 2048,
+-        }),
++        }) },
+         .thread_enter_state = thread_enter_state,
+     };
+ }
+ 
+ pub fn deinit(self: *Termio) void {
+     self.backend.deinit();
++    switch (self.terminal_stream) {
++        inline else => |*stream| stream.deinit(),
++    }
+     self.terminal.deinit(self.alloc);
+     self.config.deinit();
+     self.mailbox.deinit(self.alloc);
+ 
+-    // Clear any StreamHandler state
+-    self.terminal_stream.deinit();
+-
+     // Clear any initial state if we have it
+     if (self.thread_enter_state) |v| v.destroy();
+ }
+@@ -478,7 +510,7 @@ pub fn changeConfig(self: *Termio, td: *ThreadData, config: *DerivedConfig) !voi
+     // Update our stream handler. The stream handler uses the same
+     // renderer mutex so this is safe to do despite being executed
+     // from another thread.
+-    self.terminal_stream.handler.changeConfig(&self.config);
++    if (self.backend == .exec) self.terminal_stream.exec.handler.changeConfig(&self.config);
+     td.backend.changeConfig(&self.config);
+ 
+     // Update the configuration that we know about.
+@@ -515,6 +547,7 @@ pub fn changeConfig(self: *Termio, td: *ThreadData, config: *DerivedConfig) !voi
+     // This is written directly rather than queued as a color_scheme_report
+     // message because we're on the io thread, the only reader of our
+     // mailbox: if the mailbox were full, queueing would wait forever.
++    if (self.backend == .remote) return;
+     self.colorSchemeReportLocked(td, false) catch |err| {
+         log.warn("error sending color scheme report err={}", .{err});
+     };
+@@ -713,7 +746,7 @@ pub fn processOutput(self: *Termio, buf: []const u8) void {
+ /// Process output from readdata but the lock is already held.
+ fn processOutputLocked(self: *Termio, buf: []const u8) void {
+     // Schedule a render. We can call this first because we have the lock.
+-    self.terminal_stream.handler.queueRender() catch unreachable;
++    self.renderer_wakeup.notify() catch unreachable;
+ 
+     // Whenever a character is typed, we ensure the cursor is in the
+     // non-blink state so it is rendered if visible. If we're under
+@@ -733,6 +766,14 @@ fn processOutputLocked(self: *Termio, buf: []const u8) void {
+         }, .{ .instant = {} });
+     }
+ 
++    if (self.terminal_stream == .remote) {
++        const was_sync = self.terminal.modes.get(.synchronized_output);
++        self.terminal_stream.remote.nextSlice(buf);
++        if (!was_sync and self.terminal.modes.get(.synchronized_output))
++            self.queueMessage(.start_synchronized_output, .locked);
++        return;
++    }
++
+     // If we have an inspector, we enter SLOW MODE because we need to
+     // process a byte at a time alternating between the inspector handler
+     // and the termio handler. This is very slow compared to our optimizations
+@@ -747,16 +788,16 @@ fn processOutputLocked(self: *Termio, buf: []const u8) void {
+                 log.err("error recording pty read in inspector err={}", .{err});
+             };
+ 
+-            self.terminal_stream.next(byte);
++            self.terminal_stream.exec.next(byte);
+         }
+     } else {
+-        self.terminal_stream.nextSlice(buf);
++        self.terminal_stream.exec.nextSlice(buf);
+     }
+ 
+     // If our stream handling caused messages to be sent to the mailbox
+     // thread, then we need to wake it up so that it processes them.
+-    if (self.terminal_stream.handler.termio_messaged) {
+-        self.terminal_stream.handler.termio_messaged = false;
++    if (self.terminal_stream.exec.handler.termio_messaged) {
++        self.terminal_stream.exec.handler.termio_messaged = false;
+         self.mailbox.notify();
+     }
+ }
+@@ -772,7 +813,8 @@ pub fn kittyClipboardGrant(
+     self.renderer_state.mutex.lockUncancelable(global.io());
+     defer self.renderer_state.mutex.unlock(global.io());
+ 
+-    try self.terminal_stream.handler.kittyClipboardGrant(pw, dir);
++    if (self.backend == .remote) return;
++    try self.terminal_stream.exec.handler.kittyClipboardGrant(pw, dir);
+ }
+ 
+ pub fn colorSchemeReport(self: *Termio, td: *ThreadData, force: bool) !void {
+diff --git a/src/termio/Thread.zig b/src/termio/Thread.zig
+index 79cdf8936..8f604d441 100644
+--- a/src/termio/Thread.zig
++++ b/src/termio/Thread.zig
+@@ -268,6 +268,13 @@ fn threadMain_(self: *Thread, io: *termio.Termio) !void {
+     defer cb.data.deinit();
+     defer io.threadExit(&cb.data);
+ 
++    if (io.backend == .remote) {
++        io.renderer_state.mutex.lockUncancelable(global.io());
++        const sync = io.terminal.modes.get(.synchronized_output);
++        io.renderer_state.mutex.unlock(global.io());
++        if (sync) self.startSynchronizedOutput(&cb);
++    }
++
+     // Start the async handlers.
+     mailbox.wakeup.wait(&self.loop, &self.wakeup_c, CallbackData, &cb, wakeupCallback);
+     self.stop.wait(&self.loop, &self.stop_c, CallbackData, &cb, stopCallback);
+diff --git a/src/termio/backend.zig b/src/termio/backend.zig
+index c29009acb..87d38f4cc 100644
+--- a/src/termio/backend.zig
++++ b/src/termio/backend.zig
+@@ -11,27 +11,63 @@ const ProcessInfo = @import("../pty.zig").ProcessInfo;
+ const WRITE_REQ_PREALLOC = std.math.pow(usize, 2, 5);
+ 
+ /// The kinds of backends.
+-pub const Kind = enum { exec };
++pub const Kind = enum { exec, remote };
++
++pub const Remote = extern struct {
++    context: ?*anyopaque,
++    write: *const fn (?*anyopaque, [*]const u8, usize) callconv(.c) void,
++    geometry: *const fn (?*anyopaque, Size) callconv(.c) void,
++
++    pub const Size = extern struct {
++        columns: u16,
++        rows: u16,
++        width_px: u32,
++        height_px: u32,
++        cell_width_px: u32,
++        cell_height_px: u32,
++    };
++
++    pub const Init = struct {
++        callbacks: Remote,
++        decoded: *terminal.snapshot.Decoded,
++    };
++
++    pub fn propose(self: Remote, size: renderer.Size) void {
++        const grid = size.grid();
++        self.geometry(self.context, .{
++            .columns = grid.columns,
++            .rows = grid.rows,
++            .width_px = grid.columns * size.cell.width,
++            .height_px = grid.rows * size.cell.height,
++            .cell_width_px = size.cell.width,
++            .cell_height_px = size.cell.height,
++        });
++    }
++};
+ 
+ /// Configuration for the various backend types.
+ pub const Config = union(Kind) {
+     /// Exec uses posix exec to run a command with a pty.
+     exec: termio.Exec.Config,
++    remote: Remote,
+ };
+ 
+ /// Backend implementations. A backend is responsible for owning the pty
+ /// behavior and providing read/write capabilities.
+ pub const Backend = union(Kind) {
+     exec: termio.Exec,
++    remote: Remote,
+ 
+     pub fn deinit(self: *Backend) void {
+         switch (self.*) {
++            .remote => {},
+             .exec => |*exec| exec.deinit(),
+         }
+     }
+ 
+     pub fn initTerminal(self: *Backend, t: *terminal.Terminal) void {
+         switch (self.*) {
++            .remote => {},
+             .exec => |*exec| exec.initTerminal(t),
+         }
+     }
+@@ -43,12 +79,14 @@ pub const Backend = union(Kind) {
+         td: *termio.Termio.ThreadData,
+     ) !void {
+         switch (self.*) {
++            .remote => td.backend = .{ .remote = {} },
+             .exec => |*exec| try exec.threadEnter(alloc, io, td),
+         }
+     }
+ 
+     pub fn threadExit(self: *Backend, td: *termio.Termio.ThreadData) void {
+         switch (self.*) {
++            .remote => {},
+             .exec => |*exec| exec.threadExit(td),
+         }
+     }
+@@ -59,6 +97,7 @@ pub const Backend = union(Kind) {
+         focused: bool,
+     ) !void {
+         switch (self.*) {
++            .remote => {},
+             .exec => |*exec| try exec.focusGained(td, focused),
+         }
+     }
+@@ -69,6 +108,7 @@ pub const Backend = union(Kind) {
+         screen_size: renderer.ScreenSize,
+     ) !void {
+         switch (self.*) {
++            .remote => {},
+             .exec => |*exec| try exec.resize(grid_size, screen_size),
+         }
+     }
+@@ -81,6 +121,7 @@ pub const Backend = union(Kind) {
+         linefeed: bool,
+     ) !void {
+         switch (self.*) {
++            .remote => {},
+             .exec => |*exec| try exec.queueWrite(alloc, td, data, linefeed),
+         }
+     }
+@@ -93,6 +134,7 @@ pub const Backend = union(Kind) {
+         runtime_ms: u64,
+     ) !void {
+         switch (self.*) {
++            .remote => {},
+             .exec => |*exec| try exec.childExitedAbnormally(
+                 gpa,
+                 t,
+@@ -107,6 +149,7 @@ pub const Backend = union(Kind) {
+     /// is not available on a particular platform.
+     pub fn getProcessInfo(self: *Backend, comptime info: ProcessInfo) ?ProcessInfo.Type(info) {
+         return switch (self.*) {
++            .remote => null,
+             .exec => |*exec| exec.getProcessInfo(info),
+         };
+     }
+@@ -115,9 +158,11 @@ pub const Backend = union(Kind) {
+ /// Termio thread data. See termio.ThreadData for docs.
+ pub const ThreadData = union(Kind) {
+     exec: termio.Exec.ThreadData,
++    remote: void,
+ 
+     pub fn deinit(self: *ThreadData, alloc: Allocator) void {
+         switch (self.*) {
++            .remote => {},
+             .exec => |*exec| exec.deinit(alloc),
+         }
+     }
+diff --git a/src/termio/message.zig b/src/termio/message.zig
+index 241687409..e0f880b48 100644
+--- a/src/termio/message.zig
++++ b/src/termio/message.zig
+@@ -115,6 +115,15 @@ pub const Message = union(enum) {
+         };
+     }
+ 
++    pub fn writeBytes(self: *const Message) ?[]const u8 {
++        return switch (self.*) {
++            .write_small => |*v| v.data[0..v.len],
++            .write_stable => |v| v,
++            .write_alloc => |v| v.data,
++            else => null,
++        };
++    }
++
+     /// Free resources owned by a message that will not be processed.
+     /// The message is invalid after this call.
+     pub fn deinit(self: *const Message) void {
+diff --git a/src/termio/stream_handler.zig b/src/termio/stream_handler.zig
+index 0f1ee50f7..ad1b5d92f 100644
+--- a/src/termio/stream_handler.zig
++++ b/src/termio/stream_handler.zig
+@@ -16,6 +16,31 @@ const posix = std.posix;
+ 
+ const log = std.log.scoped(.io_handler);
+ 
++pub fn restoreRemoteStream(
++    alloc: Allocator,
++    t: *terminal.Terminal,
++    continuation: terminal.snapshot.Continuation,
++) !terminal.TerminalStream {
++    const bytes = switch (continuation) {
++        .ground => return t.vtStream(),
++        .bytes => |data| data,
++    };
++    var stream: terminal.TerminalStream = .init(.{
++        .allocator = alloc,
++        .handler = t.vtHandler(),
++        .continuation_max_bytes = bytes.len,
++    });
++    errdefer stream.deinit();
++    stream.nextSlice(bytes);
++    var exported: std.Io.Writer.Allocating = .init(alloc);
++    defer exported.deinit();
++    try stream.writeContinuation(&exported.writer);
++    if (!std.mem.eql(u8, bytes, exported.written())) return error.InvalidContinuation;
++    if (stream.continuation) |*tracker| tracker.deinit();
++    stream.continuation = null;
++    return stream;
++}
++
+ /// This is used as the handler for the terminal.Stream type. This is
+ /// stateful and is expected to live for the entire lifetime of the terminal.
+ /// It is NOT VALID to stop a stream handler, create a new one, and use that
