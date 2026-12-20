@@ -20,11 +20,12 @@ Furthermore, it is fully keyboard driven (any function MUST be accessible via ke
 
 ### Agent status & notifications
 
-- Add a configurable shortcut to jump to the next pane that needs attention, across windows and sessions. Keep track of which split emitted an OSC 9/777 notification so I can jump back to it even after dismissing the macOS banner.
-- Show pending notifications in the session manager (cmd+j). Enter focuses the originating pane. Clear unread state per pane so visiting one split doesn't clear its siblings.
-- Let agents report `working`, `needs input`, `done` or `idle` via `mistty-cli`. Start with Claude Code and Codex hooks. A generic notification should still flag the pane without guessing the agent's state.
-- Show agent status in the sidebar and let me filter cmd+j to agents waiting for input. Clear stale status when the agent exits.
-- Expose the same state to scripts via `mistty-cli pane get` / `list`. Follow up with a way to wait for state changes and read the last N lines of scrollback.
+- [x] Review Attention across windows and sessions with a configurable shortcut (`cmd+shift+j`). Jump directly to a single pending pane or open a searchable switcher for multiple panes.
+- [x] Keep OSC 9/777 notifications in Attention and the session manager (`cmd+j`) after banner dismissal. Enter focuses the originating split and clears only that pane's unread state.
+- [x] Report `working`, `needs-input`, `done` or `idle` via `mistty-cli pane status` and Claude Code and Codex hooks. Clear stale status on exit and keep generic notifications independent of agent status.
+- [x] Show agent status in the sidebar and optional bottom toolbar. Filter `cmd+j` with `is:waiting` to find agents waiting for input.
+- [x] Expose agent status, unread state and notification details to scripts via `mistty-cli pane get` and `mistty-cli pane list`.
+- [ ] Let scripts wait for pane state changes and read the last N lines of scrollback.
 
 ### Copy mode in Codex & Claude Code
 
