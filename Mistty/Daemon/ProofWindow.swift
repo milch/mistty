@@ -57,11 +57,12 @@ final class ProofWindow: NSObject, NSApplicationDelegate {
     }
 
     private func connect() async {
-        var delay = 100
+        var reconnect = ProofReconnect()
         while !Task.isCancelled {
             let start = ContinuousClock.now
             do {
                 let welcome = try await client.attach(paths: paths)
+                reconnect.didAttach()
                 guard let cursor = client.cursor, let id = welcome.attachment else {
                     throw RemoteSurface.Failure.invalidStream
                 }
@@ -82,38 +83,48 @@ final class ProofWindow: NSObject, NSApplicationDelegate {
                 client.disconnect()
                 remote.disconnect()
                 guard !Task.isCancelled else { return }
-                switch error {
-                case Handshake.Failure.busy:
-                    display.show("Another GUI is attached")
-                    return
-                case Handshake.Failure.incompatible:
-                    display.show("Incompatible daemon")
-                    return
-                case let failure as POSIXError where failure.code == .EPERM:
-                    display.show("Cannot verify the private daemon socket")
-                    return
-                case RemoteSurface.Failure.jobChanged:
-                    display.show("The original job is no longer available")
-                    return
-                case RemoteSurface.Failure.resync(.snapshotTooLarge):
-                    display.show("Snapshot exceeds the transfer limit")
-                    return
-                case RemoteSurface.Failure.resync(.continuationUnavailable):
-                    display.show("Waiting for a complete terminal sequence…")
-                case RemoteSurface.Failure.invalidStream:
-                    display.show("Invalid terminal stream. Reconnecting…")
-                default:
-                    display.show("Disconnected. Reconnecting…")
-                }
-                if start.duration(to: .now) > .seconds(10) { delay = 100 }
-                try? await Task.sleep(for: .milliseconds(delay))
-                delay = min(5000, delay * 2)
+                let next = reconnect.after(error, elapsed: start.duration(to: .now))
+                display.show(next.message)
+                guard let delay = next.delay else { return }
+                try? await Task.sleep(for: delay)
             }
         }
     }
 
     fileprivate func tick() {
         if let app = display.app { ghostty_app_tick(app) }
+    }
+}
+
+struct ProofReconnect {
+    private var previouslyAttached = false
+    private var delay = Duration.milliseconds(100)
+
+    mutating func didAttach() { previouslyAttached = true }
+
+    mutating func after(_ error: Error, elapsed: Duration) -> (message: String, delay: Duration?) {
+        let message: String
+        switch error {
+        case Handshake.Failure.busy where !previouslyAttached:
+            return ("Another GUI is attached", nil)
+        case Handshake.Failure.incompatible:
+            return ("Incompatible daemon", nil)
+        case let failure as POSIXError where failure.code == .EPERM:
+            return ("Cannot verify the private daemon socket", nil)
+        case RemoteSurface.Failure.jobChanged:
+            return ("The original job is no longer available", nil)
+        case RemoteSurface.Failure.resync(.snapshotTooLarge):
+            return ("Snapshot exceeds the transfer limit", nil)
+        case RemoteSurface.Failure.resync(.continuationUnavailable):
+            message = "Waiting for a complete terminal sequence…"
+        case RemoteSurface.Failure.invalidStream:
+            message = "Invalid terminal stream. Reconnecting…"
+        default:
+            message = "Disconnected. Reconnecting…"
+        }
+        if elapsed > .seconds(10) { delay = .milliseconds(100) }
+        defer { delay = min(.seconds(5), delay * 2) }
+        return (message, delay)
     }
 }
 

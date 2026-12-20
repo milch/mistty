@@ -143,6 +143,30 @@ final class RemoteSurfaceTests: XCTestCase {
         XCTAssertTrue(view.appliedSequences.isEmpty)
     }
 
+    func testTeardownHoldsSlotAcrossRetry() throws {
+        let daemon = Handshake()
+        let hello = Hello(role: .gui)
+        var retry = ProofReconnect()
+        let first = try daemon.negotiate(hello)
+        retry.didAttach()
+        let lost = retry.after(RemoteSurface.Failure.disconnected, elapsed: .seconds(15))
+        XCTAssertEqual(lost.delay, .milliseconds(100))
+
+        XCTAssertThrowsError(try daemon.negotiate(hello)) { error in
+            XCTAssertEqual(error as? Handshake.Failure, .busy)
+            var newcomer = ProofReconnect()
+            let initial = newcomer.after(error, elapsed: .zero)
+            XCTAssertNil(initial.delay)
+            XCTAssertEqual(initial.message, "Another GUI is attached")
+            let pending = retry.after(error, elapsed: .milliseconds(1))
+            XCTAssertEqual(pending.delay, .milliseconds(200))
+        }
+        daemon.revoke(try XCTUnwrap(first.attachment))
+        let reattached = try daemon.negotiate(hello)
+        XCTAssertEqual(reattached.epoch, first.epoch)
+        XCTAssertNotEqual(reattached.attachment, first.attachment)
+    }
+
     func testPrivateDaemonRoundTrip() async throws {
         let root = "/private/tmp/mistty-\(UUID())"
         let paths = DaemonPaths(fixtureRoot: root)
