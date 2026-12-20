@@ -27,8 +27,6 @@ final class WindowsStore {
   @ObservationIgnored
   var attentionSequence: UInt64 = 0
   @ObservationIgnored
-  var attentionCursor: (paneID: Int, order: UInt64)?
-  @ObservationIgnored
   var attentionFocusAttempt: (paneID: Int, token: UUID)?
   @ObservationIgnored
   var attentionReviewScheduled = false
@@ -146,10 +144,6 @@ final class WindowsStore {
       windows.removeAll { $0.id == state.id }
       if activeWindow?.id == state.id { activeWindow = windows.last }
       return
-    }
-
-    if let cursor = attentionCursor, pane(byId: cursor.paneID)?.window === state {
-      attentionCursor = nil
     }
 
     // Snapshot into recently-closed before removal so Reopen Closed Window

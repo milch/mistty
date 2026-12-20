@@ -4,7 +4,7 @@ import MisttyShared
 
 @MainActor
 final class AttentionOrderTests: XCTestCase {
-  func testMiddleReviewKeepsPlace() {
+  func testReviewUsesPendingItemsAcrossWindows() {
     let store = WindowsStore()
     let directory = URL(fileURLWithPath: "/tmp")
     let first = store.createWindow().createSession(name: "First", directory: directory).activeTab!
@@ -19,9 +19,11 @@ final class AttentionOrderTests: XCTestCase {
     store.record(.review, paneID: b.id, viewed: true)
     store.record(.review, paneID: b.id, viewed: true)
     XCTAssertEqual(store.attentionRows.map(\.id), [a.id, c.id])
-    XCTAssertEqual(store.nextAttentionID(focused: b.id), c.id)
-    XCTAssertEqual(store.nextAttentionID(focused: c.id), a.id)
-    XCTAssertEqual(store.nextAttentionID(focused: b.id), a.id)
+    XCTAssertEqual(store.attentionReview, .picker)
+    store.record(.agent("claude", .working), paneID: a.id, viewed: false)
+    XCTAssertEqual(store.attentionReview, .focus(c.id))
+    store.record(.agent("claude", .working), paneID: c.id, viewed: false)
+    XCTAssertEqual(store.attentionReview, .none)
     XCTAssertEqual(store.attentionCounts.completed, 1)
   }
 
@@ -83,7 +85,7 @@ final class AttentionOrderTests: XCTestCase {
     source.splitActivePane(direction: .horizontal)
 
     store.record(.agent("claude", .needsInput), paneID: a.id, viewed: false)
-    XCTAssertNil(store.nextAttentionID(focused: a.id))
+    XCTAssertEqual(store.attentionReview, .focus(a.id))
     source.detachPane(a)
     destinationTab.addExistingPane(a, direction: .horizontal)
     XCTAssertEqual(store.attentionRows.first?.windowID, destination.id)

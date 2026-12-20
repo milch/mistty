@@ -4,6 +4,31 @@ import XCTest
 
 @MainActor
 final class AttentionPickerTests: XCTestCase {
+  func testAttentionOnlyPickerExcludesOrdinaryResultsAndNewSessions() async {
+    let store = WindowsStore()
+    let window = store.createWindow()
+    _ = window.createSession(name: "Ordinary", directory: URL(fileURLWithPath: "/tmp"))
+    let vm = SessionManagerViewModel(
+      state: window, windowsStore: store, attentionOnly: true,
+      recentDirectories: { XCTFail("Unexpected directory lookup"); return [] },
+      sshHosts: { XCTFail("Unexpected SSH lookup"); return [] })
+    await vm.load()
+    let done = row(id: 2, title: "Build", reason: .completed)
+    let notice = row(id: 3, title: "Deployment", reason: .notification)
+    vm.refreshAttention([row(id: 1, title: "Fix", reason: .waiting), done, notice])
+    XCTAssertEqual(vm.filteredItems.map(\.id), ["attention-1", "attention-2", "attention-3"])
+    XCTAssertEqual(vm.selectedIndex, 0)
+    vm.moveDown()
+    vm.refreshAttention([done, notice])
+    XCTAssertEqual(vm.filteredItems[vm.selectedIndex].id, "attention-2")
+    vm.updateQuery("Deployment")
+    XCTAssertEqual(vm.filteredItems.map(\.id), ["attention-3"])
+    vm.updateQuery("Ordinary")
+    XCTAssertTrue(vm.filteredItems.isEmpty)
+    vm.confirmSelection()
+    XCTAssertFalse(vm.didConfirmSelection)
+  }
+
   func testLiveSelectionAndFilter() async {
     let store = WindowsStore()
     let window = store.createWindow()

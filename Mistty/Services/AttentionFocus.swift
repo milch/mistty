@@ -64,7 +64,6 @@ extension WindowsStore {
     guard attentionFocusAttempt == nil else { return }
     let paneID = viewedPaneID
     if let paneID, attentionPickerRestoringPaneID == paneID { return }
-    updateAttentionFocus(paneID)
     guard let paneID, let resolved = pane(byId: paneID), resolved.pane.attention.unread else {
       return
     }

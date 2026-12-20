@@ -46,7 +46,7 @@ Launch Mistty and you get one window with a single session, tab, and pane. From 
 | Shortcut                | Action                                                             |
 | ----------------------- | ------------------------------------------------------------------ |
 | `Cmd+J`                 | Session manager — jump to a session, recent directory, or SSH host |
-| `Cmd+Shift+J`           | Focus the next pane in Attention                                  |
+| `Cmd+Shift+J`           | Review pending Attention items                                    |
 | `Cmd+T`                 | New tab                                                            |
 | `Cmd+D` / `Cmd+Shift+D` | Split pane right / down                                            |
 | `Cmd+X`                 | Window mode — move, resize, zoom, and lay out panes                |
@@ -58,11 +58,11 @@ Every shortcut is rebindable. The [keyboard shortcuts reference](docs/user-guide
 
 ## Agent status and attention
 
-The sidebar and `Cmd+J` show Attention across Mistty windows. Each window's Sessions section stays local. Click a sidebar row or a notification banner, or select an Attention result in the picker, to focus the originating split. Press `Cmd+Shift+J` to cycle through outstanding items in order. In `Cmd+J`, start a search with `is:waiting` to show agents waiting for input. Add more terms to narrow the results, for example `is:waiting codex`.
+The sidebar and `Cmd+J` show Attention across Mistty windows. Each window's Sessions section stays local. Click a sidebar row or a notification banner, or select an Attention result in the picker, to focus the originating split. Press `Cmd+Shift+J` to open a searchable list of pending Attention items. If only one item is pending, Mistty focuses it directly. In `Cmd+J`, start a search with `is:waiting` to show agents waiting for input. Add more terms to narrow the results, for example `is:waiting codex`.
 
 A pane can show an agent's status alongside an unread terminal notification. Viewing the pane acknowledges unread notifications and completions. A waiting item stays in Attention until the agent leaves the waiting state. A reviewed completion still shows Done on its pane until the agent starts work again or exits. Agent status and unread attention are cleared on app relaunch, even when Mistty restores the pane.
 
-The bottom toolbar shows nonzero agent counts across all windows and a bell count for notification rows. It hides shortcut hints first and then count labels as the window narrows. Switch opens the session picker. Review cycles through pending items and is disabled when Attention is empty.
+The bottom toolbar shows nonzero agent counts across all windows and a bell count for notification rows. It hides shortcut hints first and then count labels as the window narrows. Switch opens the session picker. Review follows the same behavior as `Cmd+Shift+J` and is disabled when Attention is empty.
 
 Add or update these entries in `~/.config/mistty/config.toml`. The values shown are the defaults. Set `show_attention_toolbar = false` to hide the toolbar control while keeping sidebar, picker, and keyboard navigation.
 

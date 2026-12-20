@@ -34,7 +34,7 @@ struct SessionManagerView: View {
     VStack(spacing: 0) {
       FocusableTextField(
         text: queryBinding,
-        placeholder: "Search sessions, directories, hosts...",
+        placeholder: vm.attentionOnly ? "Search Attention..." : "Search sessions, directories, hosts...",
         onComplete: {
           if let value = vm.completionValue() {
             vm.updateQuery(value)
@@ -49,6 +49,11 @@ struct SessionManagerView: View {
       ScrollViewReader { proxy in
         ScrollView {
           LazyVStack(alignment: .leading, spacing: 0) {
+            if vm.attentionOnly && vm.filteredItems.isEmpty {
+              Text(vm.query.isEmpty ? "Nothing needs attention" : "No matching items")
+                .foregroundStyle(.secondary)
+                .padding(14)
+            }
             ForEach(Array(vm.filteredItems.enumerated()), id: \.element.id) { index, item in
               if index == 0 && item.isAttention {
                 Text("Attention")

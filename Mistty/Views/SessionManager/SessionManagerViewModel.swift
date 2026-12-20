@@ -142,6 +142,7 @@ final class SessionManagerViewModel {
 
   let state: WindowState
   let windowsStore: WindowsStore
+  let attentionOnly: Bool
   private let frecencyService: FrecencyService
   private let recentDirectoriesProvider: @MainActor () async -> [URL]
   private let sshHostsProvider: @MainActor () -> [SSHHost]
@@ -149,10 +150,12 @@ final class SessionManagerViewModel {
   init(
     state: WindowState,
     windowsStore: WindowsStore,
+    attentionOnly: Bool = false,
     frecencyService: FrecencyService = FrecencyService(),
     recentDirectories: @MainActor @escaping () async -> [URL] = ZoxideService.recentDirectories,
     sshHosts: @MainActor @escaping () -> [SSHHost] = SSHConfigService.loadHosts
   ) {
+    self.attentionOnly = attentionOnly
     self.state = state
     self.windowsStore = windowsStore
     self.frecencyService = frecencyService
@@ -161,6 +164,7 @@ final class SessionManagerViewModel {
   }
 
   func load() async {
+    guard !attentionOnly else { return }
     let dirs = await recentDirectoriesProvider()
     let sshHosts = sshHostsProvider()
 
@@ -357,7 +361,7 @@ final class SessionManagerViewModel {
       }
     }
 
-    if waitingOnly {
+    if waitingOnly || attentionOnly {
       filteredItems = attention
       selectedIndex = 0
       return
@@ -468,6 +472,20 @@ final class SessionManagerViewModel {
     return .newSession(query: query, directory: directory, createDirectory: false, sshCommand: nil)
   }
 
+  func confirmAttention(paneID: Int, dismiss: () -> Void) {
+    guard let target = windowsStore.pane(byId: paneID),
+      windowsStore.trackedNSWindow(byId: target.window.id)?.window != nil,
+      windowsStore.attentionRows.contains(where: { $0.id == paneID })
+    else {
+      dismiss()
+      return
+    }
+    didConfirmSelection = true
+    didConfirmAttentionSelection = true
+    dismiss()
+    windowsStore.focusAttention(paneID: paneID)
+  }
+
   func confirmSelection(
     itemID: String? = nil, modifierFlags: NSEvent.ModifierFlags = [], dismiss: () -> Void = {}
   ) {
@@ -484,17 +502,7 @@ final class SessionManagerViewModel {
 
     switch item {
     case .attention(let row):
-      guard let target = windowsStore.pane(byId: row.id),
-        windowsStore.trackedNSWindow(byId: target.window.id)?.window != nil,
-        windowsStore.attentionRows.contains(where: { $0.id == row.id })
-      else {
-        dismiss()
-        return
-      }
-      didConfirmSelection = true
-      didConfirmAttentionSelection = true
-      dismiss()
-      windowsStore.focusAttention(paneID: row.id)
+      confirmAttention(paneID: row.id, dismiss: dismiss)
       return
 
     case .runningSession(let session):

@@ -119,7 +119,7 @@ struct MisttyApp: App {
         menuButton(.splitVertical, "Split Pane Vertically")
         menuButton(.splitVerticalPlain, "Split Pane Vertically (Plain)")
         menuButton(.sessionManager, "Session Manager")
-        menuButton(.nextAttention, "Review Next Attention Item")
+        menuButton(.nextAttention, "Review Attention")
 
         Divider()
 

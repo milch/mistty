@@ -68,8 +68,15 @@ struct ContentView: View {
       }
   }
 
-  var nextReviewPaneID: Int? {
-    windowsStore.nextAttentionID(focused: windowsStore.viewedPaneID)
+  private func presentSessionManager(attentionOnly: Bool) {
+    windowsStore.attentionFocusAttempt = nil
+    if showingSessionManager, sessionManagerVM?.attentionOnly == attentionOnly { return }
+    let vm = SessionManagerViewModel(
+      state: state, windowsStore: windowsStore, attentionOnly: attentionOnly)
+    sessionManagerVM = vm
+    showingSessionManager = true
+    removeKeyMonitor()
+    installKeyMonitor(vm: vm)
   }
 
   /// Single sink for window-scoped commands routed by `WindowCommandRouter`.
@@ -85,11 +92,18 @@ struct ContentView: View {
     case .splitVertical(let plain):
       splitPane(direction: .vertical, inheritSsh: !plain)
     case .sessionManager:
-      windowsStore.attentionFocusAttempt = nil
-      showingSessionManager = true
+      presentSessionManager(attentionOnly: false)
     case .nextAttention:
-      if let next = nextReviewPaneID {
-        windowsStore.focusAttention(paneID: next)
+      switch windowsStore.attentionReview {
+      case .none: break
+      case .focus(let paneID):
+        if let vm = sessionManagerVM {
+          vm.confirmAttention(paneID: paneID) { showingSessionManager = false }
+        } else {
+          windowsStore.focusAttention(paneID: paneID)
+        }
+      case .picker:
+        presentSessionManager(attentionOnly: true)
       }
     case .closePane:
       handleClosePane()
@@ -250,11 +264,7 @@ struct ContentView: View {
       .overlay { directoryPickerOverlay }
       .overlay { popupOverlay }
       .onChange(of: showingSessionManager) { _, isShowing in
-        if isShowing {
-          let vm = SessionManagerViewModel(state: state, windowsStore: windowsStore)
-          sessionManagerVM = vm
-          installKeyMonitor(vm: vm)
-        } else {
+        if !isShowing {
           removeKeyMonitor()
           let confirmedSelection = sessionManagerVM?.didConfirmSelection == true
           let jumpingToAttention = sessionManagerVM?.didConfirmAttentionSelection == true
@@ -441,6 +451,7 @@ struct ContentView: View {
         vm: vm,
         isPresented: $showingSessionManager
       )
+      .id(ObjectIdentifier(vm))
     }
   }
 
