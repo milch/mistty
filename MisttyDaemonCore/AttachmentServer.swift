@@ -91,10 +91,12 @@ public final class AttachmentServer: Sendable {
                 var reply = Handshake.Reply(result)
                 do { reply.status = try await workspace.manage(stop: hello.stop) }
                 catch { reply = Handshake.Reply(.failure(error as? Handshake.Failure ?? .shutdownFailed)) }
+                let stopping = hello.stop != nil && reply.status != nil
+                if stopping { owner.withdrawEndpoints() }
                 if let data = try? JSONEncoder().encode(reply) {
                     UnixSocket.sendFrame(fd: fd, payload: data)
                 }
-                if hello.stop != nil && reply.status != nil { exit(EXIT_SUCCESS) }
+                if stopping { exit(EXIT_SUCCESS) }
             }
             done.wait()
             return

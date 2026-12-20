@@ -78,7 +78,8 @@ enum MisttyDaemon {
                     importAppKit: @Sendable () throws -> WorkspaceSnapshot? = { nil },
                     ready: @Sendable () -> Void = {}) async throws -> Never {
         let owner: SocketOwner
-        do { owner = try SocketOwner.acquire(paths: paths) }
+        let clearStaleEndpoints: () throws -> Void
+        do { (owner, clearStaleEndpoints) = try SocketOwner.reserve(paths: paths) }
         catch let error as POSIXError where error.code.rawValue == EWOULDBLOCK { throw Startup.racing }
         catch POSIXError.EADDRINUSE { throw Startup.direct }
         let handshake = Handshake()
@@ -89,6 +90,7 @@ enum MisttyDaemon {
         case .choose, .recoveryRequired: throw Startup.recovery
         case .refuse, .attach: throw Startup.refused
         }
+        try clearStaleEndpoints()
         let server = try AttachmentServer(owner: owner, handshake: handshake, cli: CLIService(workspace: workspace)) {
             fd, _ in
             _ = UnixSocket.readExact(fd: fd, count: 1)

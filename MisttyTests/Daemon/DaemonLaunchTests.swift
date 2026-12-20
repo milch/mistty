@@ -115,6 +115,41 @@ final class DaemonLaunchTests: XCTestCase {
         XCTAssertTrue(empty.windows.isEmpty)
     }
 
+    func testDisabledModeAutoLaunchAfterStopButNotLoss() async throws {
+        let root = try fixture()
+        let paths = DaemonPaths(fixtureRoot: root)
+        let launcher = DaemonLauncher(fixtureRoot: root, helper: Self.helper)
+        _ = try await launcher.connectOrStart(.CLI)
+        try cli(root, ["window", "create"])
+        try cli(root, ["session", "create"])
+        let pid = try launcher.status().pid
+        XCTAssertEqual(kill(pid, SIGKILL), 0)
+        let end = DispatchTime.now() + 3
+        while kill(pid, 0) == 0 && DispatchTime.now() < end { usleep(10_000) }
+        XCTAssertTrue(try cli(root, ["pane", "active"], success: false).contains("daemon start"))
+        try cli(root, ["daemon", "start"], success: false)
+        XCTAssertTrue(FileManager.default.fileExists(atPath: paths.gui))
+        XCTAssertTrue(try cli(root, ["pane", "active"], success: false).contains("daemon start"))
+        try cli(root, ["daemon", "start", "--restore"])
+        try cli(root, ["daemon", "stop", "--yes"])
+        XCTAssertFalse(FileManager.default.fileExists(atPath: paths.cli))
+        XCTAssertFalse(FileManager.default.fileExists(atPath: paths.gui))
+        XCTAssertTrue(try cli(root, ["pane", "active"], success: false).contains("Fixture is unavailable"))
+    }
+
+    func testConfirmedStopPreservesReplacedEndpoint() async throws {
+        let root = try fixture()
+        let paths = DaemonPaths(fixtureRoot: root)
+        let launcher = DaemonLauncher(fixtureRoot: root, helper: Self.helper)
+        _ = try await launcher.connectOrStart(.CLI)
+        XCTAssertEqual(unlink(paths.cli), 0)
+        let replacement = Data("replacement".utf8)
+        try replacement.write(to: URL(filePath: paths.cli))
+        try launcher.stop(launcher.status())
+        XCTAssertEqual(try Data(contentsOf: URL(filePath: paths.cli)), replacement)
+        XCTAssertFalse(FileManager.default.fileExists(atPath: paths.gui))
+    }
+
     func testGUIImportsOnlyOnFirstInitialization() async throws {
         let root = try fixture()
         let paths = DaemonPaths(fixtureRoot: root)

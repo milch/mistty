@@ -1,8 +1,10 @@
 import Darwin
 import Foundation
+import os
 
 public final class SocketOwner: Sendable {
     private let lock: FileHandle
+    private let published = OSAllocatedUnfairLock(initialState: [String: Data]())
     public let paths: DaemonPaths
 
     private init(lock: FileHandle, paths: DaemonPaths) {
@@ -13,6 +15,12 @@ public final class SocketOwner: Sendable {
     private static var failure: POSIXError { POSIXError(POSIXErrorCode(rawValue: errno) ?? .EIO) }
 
     public static func acquire(paths: DaemonPaths) throws -> SocketOwner {
+        let (owner, clearStaleEndpoints) = try reserve(paths: paths)
+        try clearStaleEndpoints()
+        return owner
+    }
+
+    package static func reserve(paths: DaemonPaths) throws -> (SocketOwner, () throws -> Void) {
         let directory = paths.directory
         guard [paths.cli, paths.gui].allSatisfy({ UnixSocket.makeSockaddr(path: $0) != nil }) else {
             throw POSIXError(.ENAMETOOLONG)
@@ -33,11 +41,11 @@ public final class SocketOwner: Sendable {
             throw POSIXError(.EPERM)
         }
         guard flock(fd, LOCK_EX | LOCK_NB) == 0 else { throw failure }
-        try owner.clearStaleEndpoints()
-        return owner
+        let stale = try owner.staleEndpoints()
+        return (owner, { try owner.clearStaleEndpoints(stale) })
     }
 
-    private func clearStaleEndpoints() throws {
+    private func staleEndpoints() throws -> [(String, Data)] {
         let records = try lock.read(upToCount: 1025) ?? Data()
         let managed = records.count <= 1024 ? records.split(separator: 10) : []
         var stale: [(String, Data)] = []
@@ -60,6 +68,10 @@ public final class SocketOwner: Sendable {
             guard managed.contains(record) else { throw POSIXError(.EADDRINUSE) }
             stale.append((path, record))
         }
+        return stale
+    }
+
+    private func clearStaleEndpoints(_ stale: [(String, Data)]) throws {
         for (path, original) in stale {
             var current = stat()
             guard lstat(path, &current) == 0, identity(path, current) == original else {
@@ -75,6 +87,18 @@ public final class SocketOwner: Sendable {
         let values = [String(info.st_dev), String(info.st_ino), String(info.st_gen),
                       String(birth.tv_sec), String(birth.tv_nsec), String(info.st_mode)]
         return Data(([path == paths.gui ? "gui" : "cli"] + values).joined(separator: " ").utf8)
+    }
+
+    package func withdrawEndpoints() {
+        published.withLock { records in
+            for (path, record) in records {
+                var info = stat()
+                guard lstat(path, &info) == 0, info.st_uid == geteuid(), info.st_nlink == 1,
+                      identity(path, info) == record else { continue }
+                _ = unlink(path)
+            }
+            records.removeAll()
+        }
     }
 
     public final class Listener: Sendable {
@@ -114,8 +138,10 @@ public final class SocketOwner: Sendable {
             try afterBind()
             var info = stat()
             guard lstat(staged, &info) == 0 else { throw Self.failure }
-            try lock.write(contentsOf: identity(path, info) + [10])
+            let record = identity(path, info)
+            try lock.write(contentsOf: record + [10])
             guard renamex_np(staged, path, UInt32(RENAME_EXCL)) == 0 else { throw Self.failure }
+            published.withLock { $0[path] = record }
         } catch {
             unlink(staged)
             throw error
