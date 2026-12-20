@@ -7,14 +7,17 @@ public struct SessionResponse: Codable, Sendable, PrintableByFormatter {
     public let directory: String
     public let tabCount: Int
     public let tabIds: [Int]
+    public let isActive: Bool?
 
-    public init(id: Int, window: Int, name: String, directory: String, tabCount: Int, tabIds: [Int]) {
+    public init(id: Int, window: Int, name: String, directory: String, tabCount: Int, tabIds: [Int],
+                isActive: Bool? = nil) {
         self.id = id
         self.window = window
         self.name = name
         self.directory = directory
         self.tabCount = tabCount
         self.tabIds = tabIds
+        self.isActive = isActive
     }
 
     public static func formatHeader() -> [String] {

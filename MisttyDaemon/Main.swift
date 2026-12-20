@@ -30,10 +30,11 @@ enum MisttyDaemon {
                 exit(EX_USAGE)
             }
             do {
-                let server = try AttachmentServer(paths: DaemonPaths(fixtureRoot: root), cli: { _ in }) { fd, _ in
-                    _ = UnixSocket.readExact(fd: fd, count: 1)
-                }
-                try server.run()
+                let paths = DaemonPaths(fixtureRoot: root)
+                let home = URL(filePath: root, directoryHint: .isDirectory)
+                let launcher = JobLauncher(paths: paths, home: home, name: "fixture", shell: "/bin/sh",
+                                           temp: root, session: [:], useLogin: false)
+                try run(paths: paths, launcher: launcher, bundleURL: home.appendingPathComponent("Mistty.app"))
             } catch { exit(EX_UNAVAILABLE) }
         }
         if CommandLine.arguments.dropFirst() == ["--probe"] {
@@ -47,5 +48,15 @@ enum MisttyDaemon {
         }
         #endif
         exit(EX_USAGE)
+    }
+
+    static func run(paths: DaemonPaths, launcher: JobLauncher, bundleURL: URL) throws -> Never {
+        let handshake = Handshake()
+        let workspace = WorkspaceService(handshake: handshake, launcher: launcher, bundleURL: bundleURL)
+        let server = try AttachmentServer(paths: paths, handshake: handshake, cli: CLIService(workspace: workspace)) {
+            fd, _ in
+            _ = UnixSocket.readExact(fd: fd, count: 1)
+        }
+        try server.run()
     }
 }

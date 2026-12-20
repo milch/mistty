@@ -4,7 +4,7 @@ import MisttyShared
 
 package struct JobLauncher: Sendable {
     private let socket: String
-    private let home: URL
+    let home: URL
     private let shell: String
     private let login: [String]
     private let baseline: [String: String]

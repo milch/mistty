@@ -129,15 +129,14 @@ struct PopupCommand: ParsableCommand {
     }
 }
 
-/// Resolve session ID: use provided value or look up the first (active) session.
 private func resolveSessionId(_ provided: Int?, formatter: OutputFormatter) -> Int {
     if let sid = provided { return sid }
     let data = IPCRun.call("listSessions", formatter: formatter)
     guard let sessions = try? JSONDecoder().decode([SessionResponse].self, from: data),
-        let first = sessions.first
+        let target = sessions.first(where: { $0.isActive == true }) ?? sessions.first(where: { $0.isActive == nil })
     else {
         formatter.printError("No active session. Specify --session")
         Foundation.exit(1)
     }
-    return first.id
+    return target.id
 }

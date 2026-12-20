@@ -5,6 +5,8 @@ public struct PaneResponse: Codable, Sendable, PrintableByFormatter {
     public let window: Int
     public let directory: String?
 
+    public let epoch: UUID?
+    public let instance: UUID?
     public let agent: String?
     public let status: AgentStatus?
     public let unread: Bool?
@@ -14,6 +16,7 @@ public struct PaneResponse: Codable, Sendable, PrintableByFormatter {
 
     public init(
         id: Int, window: Int, directory: String?,
+        epoch: UUID? = nil, instance: UUID? = nil,
         agent: String? = nil, status: AgentStatus? = nil,
         unread: Bool? = nil, needsAttention: Bool? = nil,
         notificationTitle: String? = nil, notificationBody: String? = nil
@@ -21,6 +24,8 @@ public struct PaneResponse: Codable, Sendable, PrintableByFormatter {
         self.id = id
         self.window = window
         self.directory = directory
+        self.epoch = epoch
+        self.instance = instance
         self.agent = agent
         self.status = status
         self.unread = unread

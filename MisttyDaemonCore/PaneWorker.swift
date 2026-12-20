@@ -52,6 +52,7 @@ public final class PaneWorker: @unchecked Sendable {
     deinit { process.cancel() }
 
     public func foregroundGroup() -> pid_t { queue.sync { job.foregroundGroup() } }
+    func gridText() throws -> String { try queue.sync { try terminal.gridText(size: size) } }
     public func text() throws -> String { try queue.sync { try terminal.text() } }
     public func write(_ data: Data) throws {
         try queue.sync { try writeInput(data) }

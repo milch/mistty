@@ -139,11 +139,6 @@ final class IPCListener {
       var on: Int32 = 1
       setsockopt(clientFD, SOL_SOCKET, SO_NOSIGPIPE, &on, socklen_t(MemoryLayout<Int32>.size))
 
-      // Set read/write timeout (5 seconds)
-      var tv = timeval(tv_sec: 5, tv_usec: 0)
-      setsockopt(clientFD, SOL_SOCKET, SO_RCVTIMEO, &tv, socklen_t(MemoryLayout<timeval>.size))
-      setsockopt(clientFD, SOL_SOCKET, SO_SNDTIMEO, &tv, socklen_t(MemoryLayout<timeval>.size))
-
       // Acquire a slot before dispatching; blocks the accept loop when all
       // 16 are in flight so workers can't pile up faster than the main
       // actor drains them.
@@ -160,73 +155,10 @@ final class IPCListener {
   private nonisolated static func handleConnection(_ fd: Int32, service: MisttyIPCService) {
     defer { Darwin.close(fd) }
 
-    guard let requestData = UnixSocket.receiveFrame(fd: fd, maxSize: Int(MisttyIPC.maxMessageSize))
-    else { return }
-
-    // Parse request. This happens before we know the client's protocol
-    // version, so a parse failure replies with plain text (a v1 client
-    // still decodes it via its plain-text fallback).
-    guard let json = try? JSONSerialization.jsonObject(with: requestData) as? [String: Any],
-      let method = json["method"] as? String
-    else {
-      UnixSocket.sendFrame(fd: fd, payload: errorResponse("Invalid request format"))
-      return
+    CLIRequest.serve(fd, timeoutMessage: "Mistty.app did not respond within 10s (main thread busy?)") {
+      request, reply in
+      dispatch(service: service, method: request.method, params: request.params, reply: reply)
     }
-
-    // v0 (key absent) = legacy client → plain-text errors; v1+ → structured.
-    let clientVersion = json["v"] as? Int ?? 0
-
-    // Dispatch to service (synchronous via semaphore — service methods are @MainActor)
-    let semaphore = DispatchSemaphore(value: 0)
-    var responseData: Data?
-    var responseError: Error?
-
-    let reply: (Data?, Error?) -> Void = { data, error in
-      responseData = data
-      responseError = error
-      semaphore.signal()
-    }
-
-    IPCListener.dispatch(service: service, method: method, params: json, reply: reply)
-
-    // Bound the wait so a wedged main thread (e.g. a modal NSAlert) can't
-    // park this worker forever. On timeout we reply and return WITHOUT
-    // reading responseData/responseError — a late reply then only writes
-    // to the (heap-boxed) captured vars, never the closed fd.
-    if semaphore.wait(timeout: .now() + 10) == .timedOut {
-      let err = MisttyIPC.error(
-        .operationFailed, "Mistty.app did not respond within 10s (main thread busy?)")
-      UnixSocket.sendFrame(fd: fd, payload: errorFrame(err, clientVersion: clientVersion))
-      return
-    }
-
-    if let error = responseError {
-      UnixSocket.sendFrame(fd: fd, payload: errorFrame(error, clientVersion: clientVersion))
-    } else {
-      var result = Data([0x00])
-      if let d = responseData { result.append(d) }
-      UnixSocket.sendFrame(fd: fd, payload: result)
-    }
-  }
-
-  /// `[0x01]` status byte + a plain-text message. Used only for the
-  /// pre-version-known parse-error path.
-  private nonisolated static func errorResponse(_ message: String) -> Data {
-    var result = Data([0x01])
-    result.append(Data(message.utf8))
-    return result
-  }
-
-  /// `[0x01]` status byte + a structured `WireError` for v1+ clients, or
-  /// the plain-text `localizedDescription` for legacy clients.
-  private nonisolated static func errorFrame(_ error: Error, clientVersion: Int) -> Data {
-    var result = Data([0x01])
-    if clientVersion >= 1 {
-      result.append(MisttyIPC.encodeWireError(error))
-    } else {
-      result.append(Data(error.localizedDescription.utf8))
-    }
-    return result
   }
 
   // MARK: - Method Dispatch
@@ -313,10 +245,16 @@ final class IPCListener {
     case "resizePane":
       service.resizePane(
         id: int("id"), direction: str("direction") ?? "", amount: int("amount"), reply: reply)
-    case "sendKeys":
-      service.sendKeys(paneId: int("paneId"), keys: str("keys") ?? "", reply: reply)
-    case "runCommand":
-      service.runCommand(paneId: int("paneId"), command: str("command") ?? "", reply: reply)
+    case "sendKeys", "runCommand", "checkedSendKeys", "checkedRunCommand":
+      guard params["epoch"] == nil, params["instance"] == nil, !method.hasPrefix("checked") else {
+        reply(nil, MisttyIPC.error(.invalidArgument, "Checked writes require a daemon"))
+        return
+      }
+      if method == "sendKeys" {
+        service.sendKeys(paneId: int("paneId"), keys: str("keys") ?? "", reply: reply)
+      } else {
+        service.runCommand(paneId: int("paneId"), command: str("command") ?? "", reply: reply)
+      }
     case "getText":
       service.getText(paneId: int("paneId"), reply: reply)
     case "activePane":

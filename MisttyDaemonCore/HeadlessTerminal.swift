@@ -93,6 +93,31 @@ public final class HeadlessTerminal {
                                               size.pixelHeight / UInt32(size.rows)))
     }
 
+    func gridText(size: GridSize) throws -> String {
+        var selection = GhosttySelection()
+        selection.size = MemoryLayout<GhosttySelection>.size
+        selection.start.size = MemoryLayout<GhosttyGridRef>.size
+        selection.end.size = MemoryLayout<GhosttyGridRef>.size
+        var point = GhosttyPoint()
+        point.tag = GHOSTTY_POINT_TAG_ACTIVE
+        try Self.check(ghostty_terminal_grid_ref(terminal, point, &selection.start))
+        point.value.coordinate = GhosttyPointCoordinate(x: size.columns - 1, y: UInt32(size.rows - 1))
+        try Self.check(ghostty_terminal_grid_ref(terminal, point, &selection.end))
+        return try withUnsafePointer(to: &selection) { selection in
+            var options = GhosttyTerminalSelectionFormatOptions()
+            options.size = MemoryLayout<GhosttyTerminalSelectionFormatOptions>.size
+            options.emit = GHOSTTY_FORMATTER_FORMAT_PLAIN
+            options.trim = true
+            options.unwrap = true
+            options.selection = selection
+            var bytes: UnsafeMutablePointer<UInt8>?
+            var count = 0
+            try Self.check(ghostty_terminal_selection_format_alloc(terminal, nil, options, &bytes, &count))
+            defer { ghostty_free(nil, bytes, count) }
+            return String(decoding: UnsafeBufferPointer(start: bytes, count: count), as: UTF8.self)
+        }
+    }
+
     public func text() throws -> String {
         var options = GhosttyFormatterTerminalOptions()
         options.size = MemoryLayout.size(ofValue: options)

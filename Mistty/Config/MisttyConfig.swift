@@ -312,23 +312,7 @@ struct MisttyConfig: Sendable, Equatable {
     } else if let mult = table["scroll_multiplier"]?.int, mult > 0 {
       config.scrollMultiplier = Double(mult)
     }
-    if let popupArray = table["popup"]?.array {
-      config.popups = popupArray.compactMap { entry -> PopupDefinition? in
-        guard let t = entry.table else { return nil }
-        let cwdSource = (t["cwd"]?.string).flatMap(PopupCwdSource.init(rawValue:))
-          ?? .activePane
-        return PopupDefinition(
-          name: t["name"]?.string ?? "",
-          command: t["command"]?.string ?? "",
-          shortcut: t["shortcut"]?.string,
-          width: max(0.1, min(1.0, t["width"]?.double ?? 0.8)),
-          height: max(0.1, min(1.0, t["height"]?.double ?? 0.8)),
-          closeOnExit: t["close_on_exit"]?.bool ?? true,
-          cwdSource: cwdSource,
-          shellWrap: t["shell_wrap"]?.bool ?? true
-        )
-      }
-    }
+    config.popups = PopupDefinition.parse(table)
     if let sshTable = table["ssh"]?.table {
       if let defaultCmd = sshTable["default_command"]?.string {
         config.ssh.defaultCommand = defaultCmd

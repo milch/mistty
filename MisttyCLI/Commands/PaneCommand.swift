@@ -181,6 +181,32 @@ struct PaneCommand: ParsableCommand {
         }
     }
 
+    struct WriteTarget: ParsableArguments {
+        @Option(name: .long, help: "Pane ID (0 = active pane)")
+        var pane: Int = 0
+
+        @Option(name: .long, help: "Daemon epoch UUID, requires --instance")
+        var epoch: String?
+
+        @Option(name: .long, help: "Pane instance UUID, requires --epoch")
+        var instance: String?
+
+        func write(_ method: String, key: String, value: String, format: OutputFormat, success: String) throws {
+            var params: [String: Any] = ["paneId": pane, key: value]
+            var operation = method
+            if epoch != nil || instance != nil {
+                guard let epoch, UUID(uuidString: epoch) != nil,
+                      let instance, UUID(uuidString: instance) != nil else {
+                    throw ValidationError("Provide both --epoch and --instance as UUIDs")
+                }
+                params["epoch"] = epoch
+                params["instance"] = instance
+                operation = method == "sendKeys" ? "checkedSendKeys" : "checkedRunCommand"
+            }
+            IPCRun.fireAndForget(operation, params, format: format, success: success)
+        }
+    }
+
     struct SendKeys: ParsableCommand {
         static let configuration = CommandConfiguration(
             commandName: "send-keys",
@@ -190,16 +216,13 @@ struct PaneCommand: ParsableCommand {
         @Argument(help: "Keys to send")
         var keys: String
 
-        @Option(name: .long, help: "Pane ID (0 = active pane)")
-        var pane: Int = 0
+        @OptionGroup var target: WriteTarget
 
         @Option(name: .long, help: "Choose the output format")
         var format: OutputFormat = .auto
 
         func run() throws {
-            IPCRun.fireAndForget(
-                "sendKeys", ["paneId": pane, "keys": keys], format: format,
-                success: "Keys sent")
+            try target.write("sendKeys", key: "keys", value: keys, format: format, success: "Keys sent")
         }
     }
 
@@ -212,16 +235,13 @@ struct PaneCommand: ParsableCommand {
         @Argument(help: "Command to run")
         var command: String
 
-        @Option(name: .long, help: "Pane ID (0 = active pane)")
-        var pane: Int = 0
+        @OptionGroup var target: WriteTarget
 
         @Option(name: .long, help: "Choose the output format")
         var format: OutputFormat = .auto
 
         func run() throws {
-            IPCRun.fireAndForget(
-                "runCommand", ["paneId": pane, "command": command], format: format,
-                success: "Command sent")
+            try target.write("runCommand", key: "command", value: command, format: format, success: "Command sent")
         }
     }
 

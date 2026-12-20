@@ -41,6 +41,11 @@ final class IPCClient {
             return
         }
 
+        #if DEBUG
+        if ProcessInfo.processInfo.environment["MISTTY_TEST_NO_LAUNCH"] == "1" {
+            throw IPCClientError.connectionFailed("Fixture is unavailable")
+        }
+        #endif
         let launchProcess = Process()
         launchProcess.executableURL = URL(fileURLWithPath: "/usr/bin/open")
         launchProcess.arguments = ["-a", "Mistty"]

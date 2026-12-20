@@ -9,6 +9,7 @@ package final class PaneRegistry {
 
     private let epoch: UUID
     private let notify: @Sendable (PaneIdentity, Event) -> Void
+    private var configRevision: UInt64 = 0
     private var workers: [PaneIdentity: PaneWorker] = [:]
 
     package init(epoch: UUID, notify: @escaping @Sendable (PaneIdentity, Event) -> Void) {
@@ -20,6 +21,11 @@ package final class PaneRegistry {
 
     package func worker(_ pane: PaneIdentity) -> PaneWorker? { workers[pane] }
 
+    func reloadConfig() throws {
+        configRevision += 1
+        for worker in workers.values { try worker.apply(.policy(revision: configRevision)) }
+    }
+
     package func start(_ pane: PaneIdentity, settings: LaunchSettings) throws {
         guard workers[pane] == nil else { throw WorkspaceError.invalidOperation }
         let wait = settings.waitAfterCommand
@@ -30,6 +36,7 @@ package final class PaneRegistry {
             [notify] status in notify(pane, .exited(status: status, wait: wait))
         }
         do {
+            if configRevision > 0 { try worker.apply(.policy(revision: configRevision)) }
             if !settings.initialBytes.isEmpty { try worker.write(settings.initialBytes) }
             workers[pane] = worker
         } catch {

@@ -1,4 +1,5 @@
 import Foundation
+import TOMLKit
 
 /// Where a popup pane's initial working directory comes from. `.activePane`
 /// preserves the behavior popups have always had; `.session` matches the
@@ -88,5 +89,32 @@ extension PopupDefinition {
   package static func wrapPopupCommand(_ cmd: String) -> String {
     let escaped = cmd.replacingOccurrences(of: "'", with: "'\\''")
     return "sh -c '\(escaped)'"
+  }
+}
+
+extension PopupDefinition {
+  package static func load(home: URL) throws -> [PopupDefinition] {
+    let url = home.appendingPathComponent(".config/mistty/config.toml")
+    guard let contents = try? String(contentsOf: url, encoding: .utf8) else { return [] }
+    return try parse(TOMLTable(string: contents))
+  }
+
+  package static func parse(_ table: TOMLTable) -> [PopupDefinition] {
+    guard let popupArray = table["popup"]?.array else { return [] }
+    return popupArray.compactMap { entry -> PopupDefinition? in
+      guard let t = entry.table else { return nil }
+      let cwdSource = (t["cwd"]?.string).flatMap(PopupCwdSource.init(rawValue:))
+        ?? .activePane
+      return PopupDefinition(
+        name: t["name"]?.string ?? "",
+        command: t["command"]?.string ?? "",
+        shortcut: t["shortcut"]?.string,
+        width: max(0.1, min(1.0, t["width"]?.double ?? 0.8)),
+        height: max(0.1, min(1.0, t["height"]?.double ?? 0.8)),
+        closeOnExit: t["close_on_exit"]?.bool ?? true,
+        cwdSource: cwdSource,
+        shellWrap: t["shell_wrap"]?.bool ?? true
+      )
+    }
   }
 }

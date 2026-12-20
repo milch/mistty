@@ -69,7 +69,8 @@ final class MisttyIPCService: Sendable {
       name: session.name,
       directory: session.directory.path,
       tabCount: session.tabs.count,
-      tabIds: session.tabs.map(\.id)
+      tabIds: session.tabs.map(\.id),
+      isActive: windowsStore.activeWindow?.activeSession?.id == session.id
     )
   }
 

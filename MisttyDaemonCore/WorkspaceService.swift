@@ -5,8 +5,9 @@ package actor WorkspaceService {
     private let model = WorkspaceModel()
 
     package nonisolated let epoch: UUID
-    private let launcher: JobLauncher
-    private let bundleURL: URL
+    let launcher: JobLauncher
+    let bundleURL: URL
+    private(set) var popups: [PopupDefinition]
     private lazy var registry = PaneRegistry(epoch: epoch) { [weak self] pane, event in
         Task { await self?.handle(pane, event) }
     }
@@ -15,6 +16,13 @@ package actor WorkspaceService {
         epoch = handshake.epoch
         self.launcher = launcher
         self.bundleURL = bundleURL
+        popups = (try? PopupDefinition.load(home: launcher.home)) ?? []
+    }
+
+    func reloadConfig() throws {
+        do { popups = try PopupDefinition.load(home: launcher.home) }
+        catch { throw MisttyIPC.error(.operationFailed, "Could not reload config.toml") }
+        try registry.reloadConfig()
     }
 
     package var workerCount: Int { registry.count }
