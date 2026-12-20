@@ -6,6 +6,25 @@ public enum SplitDirectionSnapshot: String, Codable, Sendable {
   case vertical
 }
 
+public struct AgentSessionSnapshot: Codable, Sendable, Equatable {
+  public let agent: String
+  public let sessionID: String
+
+  public init(agent: String, sessionID: String) {
+    self.agent = agent
+    self.sessionID = sessionID
+  }
+
+  public var resumeCommand: String? {
+    guard sessionID.utf8.count == 36, UUID(uuidString: sessionID) != nil else { return nil }
+    switch agent {
+    case "claude": return #""$MISTTY_BIN_DIR/claude" --resume \#(sessionID)"#
+    case "codex": return #""$MISTTY_BIN_DIR/codex" resume \#(sessionID) --no-daemon"#
+    default: return nil
+    }
+  }
+}
+
 public struct PaneSnapshot: Codable, Sendable, Equatable {
   /// Stable identity; set once at snapshot time and never mutated.
   public let id: Int
@@ -13,19 +32,21 @@ public struct PaneSnapshot: Codable, Sendable, Equatable {
   public var directory: URL?
   /// Live OSC 7 CWD at save time. Used as the spawn directory on restore.
   public var currentWorkingDirectory: URL?
-  /// Captured foreground process. `nil` ⇒ bare shell on restore.
   public var captured: CapturedProcess?
+  public var agentSession: AgentSessionSnapshot?
 
   public init(
     id: Int,
     directory: URL? = nil,
     currentWorkingDirectory: URL? = nil,
-    captured: CapturedProcess? = nil
+    captured: CapturedProcess? = nil,
+    agentSession: AgentSessionSnapshot? = nil
   ) {
     self.id = id
     self.directory = directory
     self.currentWorkingDirectory = currentWorkingDirectory
     self.captured = captured
+    self.agentSession = agentSession
   }
 }
 

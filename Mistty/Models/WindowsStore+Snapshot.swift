@@ -182,8 +182,9 @@ extension WindowsStore {
       let pane = MisttyPane(id: paneSnap.id)
       pane.directory = resolveCWD(paneSnap.directory)
       pane.currentWorkingDirectory = resolveCWD(paneSnap.currentWorkingDirectory)
-      if let captured = paneSnap.captured,
-         let command = config.resolve(captured) {
+      let resume = paneSnap.agentSession?.resumeCommand
+      if let command = resume ?? paneSnap.captured.flatMap(config.resolve) {
+        if resume != nil { pane.pendingAgentSession = paneSnap.agentSession }
         pane.command = command
         pane.useCommandField = false
         pane.execInitialInput = false
@@ -218,14 +219,17 @@ extension WindowsStore {
         // drop the orphaned leaf.
         return .leaf(pane: PaneSnapshot(id: paneID))
       }
-      let captured = ForegroundProcessResolver.current(for: pane).map {
-        CapturedProcess(executable: $0.executable, argv: $0.argv, pid: $0.pid)
+      let agentSession = pane.restorableAgentSession
+      var captured: CapturedProcess?
+      if agentSession == nil, let process = ForegroundProcessResolver.current(for: pane) {
+        captured = CapturedProcess(executable: process.executable, argv: process.argv, pid: process.pid)
       }
       return .leaf(pane: PaneSnapshot(
         id: pane.id,
         directory: pane.directory,
         currentWorkingDirectory: pane.currentWorkingDirectory,
-        captured: captured
+        captured: captured,
+        agentSession: agentSession
       ))
     case .empty:
       assertionFailure("PaneLayoutNode.empty in live tree at snapshot time")

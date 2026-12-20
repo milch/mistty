@@ -64,6 +64,8 @@ final class StateRestorationObserver {
             h ^= pane.id
             h ^= pane.directory?.absoluteString.hashValue ?? 0
             h ^= pane.currentWorkingDirectory?.absoluteString.hashValue ?? 0
+            h ^= pane.agentLaunch?.launch.sessionID?.hashValue ?? 0
+            h ^= pane.pendingAgentSession?.sessionID.hashValue ?? 0
           }
           // Observe the layout tree recursively so resizing a nested
           // split divider fires an invalidation too — the top-level

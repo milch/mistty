@@ -265,7 +265,9 @@ show = true
 # captured argv verbatim (preserves e.g. `nvim mytext.txt`). Set `strategy`
 # to override — useful for tools with a dedicated resume flag.
 #
-# Non-allowlisted panes restore as a bare shell at the saved CWD.
+# Tracked Claude Code and Codex sessions with a saved UUID resume before
+# these rules apply. SSH reconnects by default. Other unmatched panes
+# restore as a bare shell at the saved CWD.
 # ─────────────────────────────────────────────────────────────────────────────
 
 [[restore.command]]
@@ -276,7 +278,7 @@ match = "vim"                  # aliases get their own entry
 
 [[restore.command]]
 match = "claude"
-strategy = "claude --resume"   # explicit strategy replaces argv
+strategy = "claude --resume"   # open the picker when no session UUID was saved
 
 [[restore.command]]
 match = "ssh"                  # ssh user@host replayed with original args

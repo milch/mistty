@@ -153,7 +153,9 @@ Use it for themes and colors, advanced font rendering, mouse/selection behavior,
 
 ## `[[restore.command]]` — state restoration
 
-When Mistty restarts, it restores your windows, sessions, tabs, panes, and working directories. Panes whose foreground process matches a restore rule relaunch that program; everything else comes back as a bare shell at the saved directory.
+When Mistty restarts, it restores your windows, sessions, tabs, panes, and working directories. If a foreground Claude Code or Codex integration reported a session UUID, Mistty resumes that conversation automatically. This takes precedence over restore rules and skips replaying the original arguments. Reopening a closed window works the same way.
+
+For other panes, including agents without a session UUID, Mistty relaunches the foreground process if it matches a rule below. SSH also reconnects by default. Remaining panes open a shell at the saved directory.
 
 | Key        | Type         | Description                                                                                                         |
 | ---------- | ------------ | ------------------------------------------------------------------------------------------------------------------- |
@@ -168,7 +170,7 @@ env = { MY_VAR = "{{pid}}" }    # the special {{pid}} token is replaced with the
 
 [[restore.command]]
 match = "claude"
-strategy = "claude --resume"    # explicit strategy replaces argv
+strategy = "claude --resume"    # open the picker when no session UUID was saved
 
 [[restore.command]]
 match = "ssh"                   # ssh user@host replayed with its args

@@ -41,8 +41,8 @@ final class MisttyPane: Identifiable {
   var processTitle: String?
   var attention = PaneAttention()
 
-  @ObservationIgnored
   private(set) var agentLaunch: (launch: AgentLaunch, agent: String, isManual: Bool)?
+  var pendingAgentSession: AgentSessionSnapshot?
   @ObservationIgnored
   private var agentExitSource: (any DispatchSourceProcess)?
   @ObservationIgnored
@@ -169,7 +169,24 @@ final class MisttyPane: Identifiable {
   }
 
   func bindAgentSession(_ sessionID: String?, starting: Bool) -> Bool {
-    agentLaunch?.launch.bindSession(sessionID, starting: starting) == true
+    guard var current = agentLaunch,
+      current.launch.bindSession(sessionID, starting: starting)
+    else { return false }
+    if current.launch.sessionID != agentLaunch?.launch.sessionID {
+      agentLaunch = current
+    }
+    return true
+  }
+
+  var restorableAgentSession: AgentSessionSnapshot? {
+    guard let current = agentLaunch else { return pendingAgentSession }
+    guard !current.isManual, let id = current.launch.sessionID, current.launch.isAlive else { return nil }
+    if let surface = surfaceViewIfLoaded {
+      let pgid = surface.foregroundPgid
+      guard pgid > 0, getpgid(current.launch.pid) == pgid else { return nil }
+    }
+    let session = AgentSessionSnapshot(agent: current.agent, sessionID: id)
+    return session.resumeCommand == nil ? nil : session
   }
 
   func endAgentSession(store: WindowsStore) {
@@ -187,6 +204,7 @@ final class MisttyPane: Identifiable {
   }
 
   private func cancelAgentLaunch() {
+    pendingAgentSession = nil
     agentExitSource?.cancel()
     agentExitSource = nil
     agentGroupTimer?.cancel()
@@ -224,6 +242,7 @@ final class MisttyPane: Identifiable {
     )
     view.pane = self
     _surfaceView = view
+    pendingAgentSession = nil
     return view
   }
 
