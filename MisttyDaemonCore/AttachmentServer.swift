@@ -5,13 +5,19 @@ import MisttyShared
 public final class AttachmentServer: Sendable {
     public typealias Session = @Sendable (Int32, Welcome) -> Void
     private let owner: SocketOwner
-    private let handshake = Handshake()
+    private let handshake: Handshake
     private let session: Session
     private let cli: @Sendable (Int32) -> Void
 
-    public init(paths: DaemonPaths, cli: @escaping @Sendable (Int32) -> Void,
+    public convenience init(paths: DaemonPaths, cli: @escaping @Sendable (Int32) -> Void,
                 session: @escaping Session) throws {
-        owner = try SocketOwner.acquire(paths: paths)
+        try self.init(owner: SocketOwner.acquire(paths: paths), handshake: Handshake(), cli: cli, session: session)
+    }
+
+    private init(owner: SocketOwner, handshake: Handshake, cli: @escaping @Sendable (Int32) -> Void,
+                 session: @escaping Session) {
+        self.owner = owner
+        self.handshake = handshake
         self.cli = cli
         self.session = session
     }
@@ -61,5 +67,57 @@ public final class AttachmentServer: Sendable {
               UnixSocket.sendFrame(fd: fd, payload: response),
               case .success(let welcome) = result, welcome.attachment != nil else { return }
         session(fd, welcome)
+    }
+}
+
+extension AttachmentServer {
+    public convenience init(paths: DaemonPaths, proofJob: @Sendable (UUID) throws -> PaneWorker) throws {
+        let owner = try SocketOwner.acquire(paths: paths)
+        let handshake = Handshake()
+        let worker = try proofJob(handshake.epoch)
+        self.init(owner: owner, handshake: handshake, cli: { _ in }) { fd, welcome in
+            guard let attachment = welcome.attachment else { return }
+            Self.stream(worker, fd: fd, attachment: attachment)
+        }
+    }
+
+    private static func stream(_ worker: PaneWorker, fd: Int32, attachment: UUID) {
+        let stream = PaneSubscription()
+        let generation = UUID()
+        let cursor: PaneCursor
+        do {
+            cursor = try worker.subscribe(generation: generation, to: stream).cursor
+        } catch {
+            let reason: PaneFrame.Reason
+            switch error {
+            case HeadlessTerminal.Failure.snapshotTooLarge: reason = .snapshotTooLarge
+            case HeadlessTerminal.Failure.continuationUnavailable: reason = .continuationUnavailable
+            default: reason = worker.writerFailure == nil ? .terminalFailure : .writerFailure
+            }
+            let failed = PaneCursor(epoch: worker.epoch, pane: worker.identity, generation: generation, sequence: 0)
+            if let payload = try? PaneFrame(cursor: failed, kind: .resync(reason)).payload() {
+                UnixSocket.sendFrame(fd: fd, payload: payload)
+            }
+            return
+        }
+        let writers = DispatchGroup()
+        defer {
+            shutdown(fd, SHUT_RDWR)
+            worker.unsubscribe(stream)
+            writers.wait()
+        }
+        guard let published = try? PaneFrame(cursor: cursor, kind: .published).payload(),
+              UnixSocket.sendFrame(fd: fd, payload: published) else { return }
+        DispatchQueue.global().async(group: writers) {
+            defer { shutdown(fd, SHUT_RDWR) }
+            while let payload = stream.nextFrame() {
+                guard UnixSocket.sendFrame(fd: fd, payload: payload) else { return }
+            }
+        }
+        do {
+            while let payload = UnixSocket.receiveFrame(fd: fd, maxSize: PaneFrame.maxSize) {
+                try worker.receive(PaneFrame(payload: payload), from: stream, attachment: attachment)
+            }
+        } catch { return }
     }
 }

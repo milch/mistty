@@ -9,6 +9,7 @@ enum Probe {
         let chunks: [Data]
         let limit: Int?
         let pty: Bool?
+        let stream: Bool?
     }
 
     private struct Response: Encodable {
@@ -21,6 +22,10 @@ enum Probe {
     static func run() throws {
         guard let frame = readLine() else { throw CocoaError(.fileReadCorruptFile) }
         let request = try JSONDecoder().decode(Request.self, from: Data(frame.utf8))
+        if request.stream == true {
+            try probeStream()
+            return
+        }
         if request.pty == true {
             let result = try probePTY()
             try FileHandle.standardOutput.write(contentsOf: JSONEncoder().encode(result) + [10])
@@ -162,6 +167,75 @@ extension Probe {
                       explicitCloseReaped: explicitCloseReaped, heldSlaveReaped: heldSlaveReaped,
                       fullInputDelivered: fullInputDelivered, resizeRejected: resizeRejected,
                       writerFailed: writerFailed)
+    }
+}
+#endif
+
+#if DEBUG
+extension Probe {
+    private static func probeStream() throws {
+        let cwd = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: cwd, withIntermediateDirectories: false,
+                                                attributes: [.posixPermissions: 0o700])
+        defer { try? FileManager.default.removeItem(at: cwd) }
+        let size = GridSize(columns: 80, rows: 24, pixelWidth: 800, pixelHeight: 480)
+        let worker = try PaneWorker(argv: ["/bin/sleep", "10"], cwd: cwd, env: [:], size: size) { _ in }
+        defer { worker.close() }
+        func read(_ stream: PaneSubscription) throws -> PaneFrame {
+            guard let payload = stream.nextFrame() else { throw POSIXError(.EPIPE) }
+            return try PaneFrame(payload: payload)
+        }
+        let wave = Data("🌊".utf8)
+        try worker.apply(.policy(revision: 42))
+        try worker.apply(.output(wave.prefix(2)))
+        let stream = PaneSubscription()
+        let cut = try worker.subscribe(generation: UUID(), to: stream)
+        try worker.resize(GridSize(columns: 90, rows: 30, pixelWidth: 900, pixelHeight: 600))
+        try worker.apply(.output(Data(wave.suffix(2))))
+        guard case .snapshotHeader(let original, let revision, let length) = try read(stream).kind,
+              original == size else { throw POSIXError(.EINVAL) }
+        var data = Data()
+        while data.count < length {
+            let chunk = try read(stream)
+            guard chunk.kind == .snapshotChunk(offset: data.count), chunk.cursor == cut.cursor else {
+                throw POSIXError(.EINVAL)
+            }
+            data.append(chunk.bytes)
+        }
+        guard case .snapshotEnd = try read(stream).kind else { throw POSIXError(.EINVAL) }
+        let replica = try HeadlessTerminal(snapshot: data)
+        let geometry = try read(stream)
+        let output = try read(stream)
+        guard case .geometry(let grid) = geometry.kind, output.kind == .output else { throw POSIXError(.EINVAL) }
+        try replica.resize(grid)
+        replica.feed(output.bytes)
+        let reference = try worker.text()
+        let slow = PaneSubscription(limit: 1)
+        _ = try worker.subscribe(generation: UUID(), to: slow)
+        try worker.apply(.output(Data([65])))
+        let otherPane = try PaneWorker(argv: ["/bin/echo", "progress"], cwd: cwd, env: [:], size: size) { _ in }
+        defer { otherPane.close() }
+        let deadline = ContinuousClock.now + .seconds(1)
+        while try otherPane.text().isEmpty && ContinuousClock.now < deadline { usleep(1000) }
+        let connection = PaneSubscription(budget: ConnectionBudget(limit: 1))
+        _ = try worker.subscribe(generation: UUID(), to: connection)
+        try worker.apply(.output(Data([66])))
+        var oversizedRejected = false
+        do { _ = try worker.subscribe(generation: UUID(), to: PaneSubscription(snapshotLimit: 1)) }
+        catch HeadlessTerminal.Failure.snapshotTooLarge { oversizedRejected = true }
+        var corrupt = data
+        corrupt[0] ^= 0xff
+        let report: [String: Any] = [
+            "s": cut.cursor.sequence, "events": [geometry, output].map { ["sequence": $0.cursor.sequence] },
+            "replica": ["grid": try replica.text()], "reference": ["grid": reference],
+            "slow": ["requiresResync": try read(slow).kind == .resync(.overflow)],
+            "otherPane": ["bytesRead": try otherPane.text().utf8.count],
+            "connectionOverflow": try read(connection).kind == .resync(.overflow),
+            "policyRevision": revision, "oversizedRejected": oversizedRejected,
+            "corruptRejected": (try? HeadlessTerminal(snapshot: corrupt)) == nil,
+            "truncatedRejected": (try? HeadlessTerminal(snapshot: data.dropLast())) == nil,
+        ]
+        try FileHandle.standardOutput.write(contentsOf: JSONSerialization.data(withJSONObject: report) + [10])
     }
 }
 #endif

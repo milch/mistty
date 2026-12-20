@@ -22,6 +22,10 @@ final class DaemonFixture {
         return try run(request, as: Response.self)
     }
 
+    static func streamProbe() throws -> PaneStreamTests.Report {
+        try run(Data(#"{"chunks":[],"stream":true}"#.utf8), as: PaneStreamTests.Report.self)
+    }
+
     static func ptyProbe() throws -> PTYJobTests.Report {
         try run(Data(#"{"chunks":[],"pty":true}"#.utf8), as: PTYJobTests.Report.self)
     }

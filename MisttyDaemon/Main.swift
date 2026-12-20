@@ -7,6 +7,22 @@ import MisttyDaemonCore
 enum MisttyDaemon {
     static func main() {
         #if DEBUG
+        let args = CommandLine.arguments
+        if args.count >= 5, args[1] == "--proof-root", args[3] == "--" {
+            let root = URL(fileURLWithPath: args[2]).standardizedFileURL
+            guard root.deletingLastPathComponent().path == "/private/tmp",
+                  root.lastPathComponent.hasPrefix("mistty-") else { exit(EX_USAGE) }
+            do {
+                let server = try AttachmentServer(paths: DaemonPaths(fixtureRoot: root.path)) { epoch in
+                    let env = ["HOME": root.path, "PATH": "/usr/bin:/bin:/usr/sbin:/sbin:/opt/homebrew/bin",
+                               "TERM": "xterm-256color", "LANG": "en_US.UTF-8", "TMPDIR": root.path]
+                    return try PaneWorker(argv: Array(args.dropFirst(4)), cwd: root, env: env,
+                                          size: GridSize(columns: 80, rows: 24, pixelWidth: 800, pixelHeight: 480),
+                                          epoch: epoch) { _ in }
+                }
+                try server.run()
+            } catch { exit(EX_UNAVAILABLE) }
+        }
         if CommandLine.arguments.count == 3, CommandLine.arguments[1] == "--serve-fixture" {
             let root = CommandLine.arguments[2]
             let prefix = "/private/tmp/mistty-"

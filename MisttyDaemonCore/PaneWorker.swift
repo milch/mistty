@@ -13,6 +13,11 @@ public final class PaneWorker: @unchecked Sendable {
     private let onWriterFailure: @Sendable (POSIXError) -> Void
     private var finished = false
     private var latestTitle: String?
+    public let epoch: UUID
+    public let identity: PaneIdentity
+    private var sequence: UInt64 = 0
+    private var configRevision: UInt64 = 0
+    private var subscription: PaneSubscription?
 
     public var writerFailure: POSIXError? { queue.sync { failedWrite } }
     public var title: String? { queue.sync { latestTitle } }
@@ -21,8 +26,11 @@ public final class PaneWorker: @unchecked Sendable {
     package var masterDescriptor: Int32 { job.master }
 
     public init(argv: [String], cwd: URL, env: [String: String], size: GridSize,
+                epoch: UUID = UUID(), identity: PaneIdentity = PaneIdentity(id: 1, instance: UUID()),
                 onWriterFailure: @escaping @Sendable (POSIXError) -> Void = { _ in },
                 onExit: @escaping @Sendable (Int32) -> Void) throws {
+        self.epoch = epoch
+        self.identity = identity
         terminal = try HeadlessTerminal(size: size)
         job = try PTYJob.spawn(argv: argv, cwd: cwd, env: env, size: size)
         self.size = size
@@ -43,19 +51,22 @@ public final class PaneWorker: @unchecked Sendable {
     public func foregroundGroup() -> pid_t { queue.sync { job.foregroundGroup() } }
     public func text() throws -> String { try queue.sync { try terminal.text() } }
     public func write(_ data: Data) throws {
-        try queue.sync {
-            if let failedWrite { throw failedWrite }
-            do { try job.write(data) }
-            catch {
-                if let failure = job.writerFailure { recordFailure(failure) }
-                throw error
-            }
+        try queue.sync { try writeInput(data) }
+    }
+
+    private func writeInput(_ data: Data) throws {
+        if let failedWrite { throw failedWrite }
+        do { try job.write(data) }
+        catch {
+            if let failure = job.writerFailure { recordFailure(failure) }
+            throw error
         }
     }
 
     private func recordFailure(_ failure: POSIXError) {
         guard failedWrite == nil else { return }
         failedWrite = failure
+        subscription?.stop(.writerFailure)
         notifications.async { [onWriterFailure] in onWriterFailure(failure) }
     }
 
@@ -72,20 +83,75 @@ public final class PaneWorker: @unchecked Sendable {
         }
     }
 
-    public func resize(_ size: GridSize) throws {
+    public func subscribe(generation: UUID) throws -> SnapshotCut {
+        try subscribe(generation: generation, to: PaneSubscription())
+    }
+
+    public func subscribe(generation: UUID, to stream: PaneSubscription) throws -> SnapshotCut {
         try queue.sync {
+            if let failedWrite { throw failedWrite }
+            subscription?.stop()
+            subscription = nil
+            let cursor = PaneCursor(epoch: epoch, pane: identity, generation: generation, sequence: sequence)
+            let cut = try SnapshotCut(cursor: cursor, size: size, configRevision: configRevision,
+                                      bytes: terminal.snapshot())
+            try stream.start(cut)
+            subscription = stream
+            return cut
+        }
+    }
+
+    public func unsubscribe(_ stream: PaneSubscription) {
+        queue.sync {
+            stream.stop()
+            if subscription === stream { subscription = nil }
+        }
+    }
+
+    func receive(_ frame: PaneFrame, from stream: PaneSubscription, attachment: UUID) throws {
+        try queue.sync {
+            guard subscription === stream, stream.accepts(frame, attachment: attachment) else { return }
+            switch frame.kind {
+            case .input: try writeInput(frame.bytes)
+            case .resize(_, let grid): try applyEvent(.geometry(grid))
+            default: break
+            }
+        }
+    }
+
+    public func resize(_ size: GridSize) throws { try apply(.geometry(size)) }
+
+    public func apply(_ event: PaneEvent) throws {
+        try queue.sync { try applyEvent(event) }
+    }
+
+    private func applyEvent(_ event: PaneEvent) throws {
+        switch event {
+        case .output(let data):
+            guard !data.isEmpty else { return }
+            terminal.feed(data)
+            if let latest = terminal.drainTitles().last { latestTitle = latest }
+        case .geometry(let grid):
             guard !finished else { throw POSIXError(.EBADF) }
-            try terminal.resize(size)
+            guard grid.columns > 0, grid.rows > 0,
+                  Int(grid.columns) * Int(grid.rows) <= 1_048_576,
+                  grid.pixelWidth <= UInt16.max, grid.pixelHeight <= UInt16.max
+            else { throw HeadlessTerminal.Failure.invalidConfiguration }
+            try terminal.resize(grid)
             do {
-                try job.resize(size)
+                try job.resize(grid)
             } catch {
                 defer { _ = terminal.drainReplies() }
-                try terminal.resize(self.size)
+                try terminal.resize(size)
                 throw error
             }
-            self.size = size
-            sendReplies()
+            size = grid
+        case .policy(let revision):
+            configRevision = revision
         }
+        sequence += 1
+        subscription?.enqueue(sequence: sequence, event: event)
+        sendReplies()
     }
 
     public func close() { queue.sync { finish(terminate: true) } }
@@ -93,9 +159,7 @@ public final class PaneWorker: @unchecked Sendable {
     private func drain() {
         for _ in 0..<64 {
             guard let data = job.read() else { break }
-            terminal.feed(data)
-            sendReplies()
-            if let latest = terminal.drainTitles().last { latestTitle = latest }
+            try? applyEvent(.output(data))
         }
     }
 
