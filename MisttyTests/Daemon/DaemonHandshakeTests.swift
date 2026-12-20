@@ -84,12 +84,62 @@ final class DaemonHandshakeTests: XCTestCase {
         XCTAssertNotEqual(reconnected.attachment, first.attachment)
     }
 
+    private func legacyListener(at path: String) throws -> FileHandle {
+        var addr = try XCTUnwrap(UnixSocket.makeSockaddr(path: path))
+        let fd = socket(AF_UNIX, SOCK_STREAM, 0)
+        guard fd >= 0 else { throw POSIXError(.EIO) }
+        let listener = FileHandle(fileDescriptor: fd, closeOnDealloc: true)
+        let bound = withUnsafePointer(to: &addr) {
+            $0.withMemoryRebound(to: sockaddr.self, capacity: 1) {
+                Darwin.bind(fd, $0, socklen_t(MemoryLayout<sockaddr_un>.size))
+            }
+        }
+        guard bound == 0, chmod(path, 0o600) == 0, listen(fd, 5) == 0 else { throw POSIXError(.EIO) }
+        return listener
+    }
+
+    func testSaturatedLegacyListenerSurvives() throws {
+        let paths = DaemonPaths(fixtureRoot: try fixture())
+        do {
+            let previous = try SocketOwner.acquire(paths: paths).listen(gui: false)
+            XCTAssertGreaterThanOrEqual(previous.fileDescriptor, 0)
+        }
+        XCTAssertEqual(unlink(paths.cli), 0)
+        let listener = try legacyListener(at: paths.cli)
+        var clients: [Int32] = []
+        defer {
+            for client in clients { close(client) }
+            try? listener.close()
+        }
+        for _ in 0..<64 {
+            let fd = UnixSocket.connect(path: paths.cli, nonBlocking: true)
+            if fd < 0 {
+                let reason = errno
+                XCTAssertEqual(reason, ECONNREFUSED)
+                break
+            }
+            clients.append(fd)
+        }
+        XCTAssertFalse(clients.isEmpty)
+        XCTAssertLessThan(clients.count, 64)
+        XCTAssertThrowsError(try SocketOwner.acquire(paths: paths))
+        XCTAssertEqual(fcntl(listener.fileDescriptor, F_SETFL, O_NONBLOCK), 0)
+        for _ in clients {
+            let fd = accept(listener.fileDescriptor, nil, nil)
+            XCTAssertGreaterThanOrEqual(fd, 0)
+            close(fd)
+        }
+        let peer = UnixSocket.connect(path: paths.cli)
+        XCTAssertGreaterThanOrEqual(peer, 0)
+        close(peer)
+    }
+
     func testLegacyListenerAndStaleSocket() throws {
         for gui in [false, true] {
             let root = try fixture()
             let paths = DaemonPaths(fixtureRoot: root)
             let endpoint = gui ? paths.gui : paths.cli
-            let listener = try SocketOwner.acquire(paths: paths).listen(gui: gui)
+            let listener = try legacyListener(at: endpoint)
             var info = stat()
             XCTAssertEqual(lstat(endpoint, &info), 0)
             XCTAssertEqual(info.st_mode & 0o777, 0o600)
@@ -100,10 +150,26 @@ final class DaemonHandshakeTests: XCTestCase {
             XCTAssertGreaterThanOrEqual(fd, 0)
             close(fd)
             try listener.close()
+            XCTAssertThrowsError(try SocketOwner.acquire(paths: paths))
+            XCTAssertTrue(FileManager.default.fileExists(atPath: endpoint))
+        }
+    }
+
+    func testManagedListenersHoldLockAndCanBeReclaimed() throws {
+        let paths = DaemonPaths(fixtureRoot: try fixture())
+        do {
             let owner = try SocketOwner.acquire(paths: paths)
-            XCTAssertFalse(FileManager.default.fileExists(atPath: endpoint))
-            try withExtendedLifetime(owner) {
+            let sockets = try [owner.listen(gui: false), owner.listen(gui: true)]
+            try withExtendedLifetime(sockets) {
                 XCTAssertThrowsError(try SocketOwner.acquire(paths: paths))
+            }
+        }
+        let listener = try SocketOwner.acquire(paths: paths).listen(gui: true)
+        try withExtendedLifetime(listener) {
+            XCTAssertFalse(FileManager.default.fileExists(atPath: paths.cli))
+            XCTAssertTrue(FileManager.default.fileExists(atPath: paths.gui))
+            XCTAssertThrowsError(try SocketOwner.acquire(paths: paths)) {
+                XCTAssertEqual(($0 as? POSIXError)?.code.rawValue, EWOULDBLOCK)
             }
         }
     }

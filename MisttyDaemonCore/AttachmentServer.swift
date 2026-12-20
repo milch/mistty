@@ -23,7 +23,7 @@ public final class AttachmentServer: Sendable {
         acceptClients(gui, serve: negotiate)
     }
 
-    private func acceptClients(_ listener: FileHandle, serve: @escaping @Sendable (Int32) -> Void) -> Never {
+    private func acceptClients(_ listener: SocketOwner.Listener, serve: @escaping @Sendable (Int32) -> Void) -> Never {
         let capacity = DispatchSemaphore(value: 32)
         while true {
             let fd = accept(listener.fileDescriptor, nil, nil)

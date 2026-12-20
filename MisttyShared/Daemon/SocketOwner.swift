@@ -25,7 +25,7 @@ public final class SocketOwner: Sendable {
         guard fstat(dir, &info) == 0, info.st_uid == geteuid(),
               info.st_mode & 0o7777 == 0o700 else { throw POSIXError(.EPERM) }
 
-        let fd = open(paths.lock, O_CREAT | O_RDWR | O_NOFOLLOW_ANY | O_CLOEXEC | O_NONBLOCK, 0o600)
+        let fd = open(paths.lock, O_CREAT | O_RDWR | O_APPEND | O_NOFOLLOW_ANY | O_CLOEXEC | O_NONBLOCK, 0o600)
         guard fd >= 0 else { throw failure }
         let owner = SocketOwner(lock: FileHandle(fileDescriptor: fd, closeOnDealloc: true), paths: paths)
         guard fstat(fd, &info) == 0, info.st_uid == geteuid(), info.st_nlink == 1,
@@ -38,7 +38,9 @@ public final class SocketOwner: Sendable {
     }
 
     private func clearStaleEndpoints() throws {
-        var stale: [(String, stat)] = []
+        let records = try lock.read(upToCount: 1025) ?? Data()
+        let managed = records.count <= 1024 ? records.split(separator: 10) : []
+        var stale: [(String, Data)] = []
         for path in [paths.cli, paths.gui] {
             var info = stat()
             guard lstat(path, &info) == 0 else {
@@ -54,24 +56,47 @@ public final class SocketOwner: Sendable {
                 throw POSIXError(.EADDRINUSE)
             }
             guard errno == ECONNREFUSED else { throw Self.failure }
-            stale.append((path, info))
+            let record = identity(path, info)
+            guard managed.contains(record) else { throw POSIXError(.EADDRINUSE) }
+            stale.append((path, record))
         }
         for (path, original) in stale {
             var current = stat()
-            guard lstat(path, &current) == 0, current.st_dev == original.st_dev,
-                  current.st_ino == original.st_ino, current.st_mode == original.st_mode else {
+            guard lstat(path, &current) == 0, identity(path, current) == original else {
                 throw POSIXError(.EADDRINUSE)
             }
             guard unlink(path) == 0 else { throw Self.failure }
         }
+        try lock.truncate(atOffset: 0)
     }
 
-    public func listen(gui: Bool) throws -> FileHandle {
+    private func identity(_ path: String, _ info: stat) -> Data {
+        let birth = info.st_birthtimespec
+        let values = [String(info.st_dev), String(info.st_ino), String(info.st_gen),
+                      String(birth.tv_sec), String(birth.tv_nsec), String(info.st_mode)]
+        return Data(([path == paths.gui ? "gui" : "cli"] + values).joined(separator: " ").utf8)
+    }
+
+    public final class Listener: Sendable {
+        private let owner: SocketOwner
+        public let fileDescriptor: Int32
+
+        fileprivate init(owner: SocketOwner, fd: Int32) {
+            self.owner = owner
+            fileDescriptor = fd
+        }
+
+        deinit {
+            withExtendedLifetime(owner) { _ = Darwin.close(fileDescriptor) }
+        }
+    }
+
+    public func listen(gui: Bool) throws -> Listener {
         let path = gui ? paths.gui : paths.cli
         guard var addr = UnixSocket.makeSockaddr(path: path) else { throw POSIXError(.ENAMETOOLONG) }
         let fd = socket(AF_UNIX, SOCK_STREAM, 0)
         guard fd >= 0 else { throw Self.failure }
-        let handle = FileHandle(fileDescriptor: fd, closeOnDealloc: true)
+        let handle = Listener(owner: self, fd: fd)
         guard fcntl(fd, F_SETFD, FD_CLOEXEC) == 0 else { throw Self.failure }
         let bound = withUnsafePointer(to: &addr) { ptr in
             ptr.withMemoryRebound(to: sockaddr.self, capacity: 1) {
@@ -81,6 +106,9 @@ public final class SocketOwner: Sendable {
         guard bound == 0, chmod(path, 0o600) == 0, Darwin.listen(fd, 32) == 0 else {
             throw Self.failure
         }
+        var info = stat()
+        guard lstat(path, &info) == 0 else { throw Self.failure }
+        try lock.write(contentsOf: identity(path, info) + [10])
         return handle
     }
 }
