@@ -21,11 +21,21 @@ final class PaneDisplay: RemoteSurfaceSink {
     self.store = store
   }
 
+  struct Retry {
+    private var delay = Duration.milliseconds(100)
+
+    mutating func next(after elapsed: Duration) -> Duration {
+      if elapsed > .seconds(10) { delay = .milliseconds(100) }
+      defer { delay = min(.seconds(5), delay * 2) }
+      return delay
+    }
+  }
+
   func subscribe(client: DaemonClient, attachment: UUID) -> () -> Void {
     let remote = RemoteSurface(sink: self)
     let identity = pane.identity
     let task = Task { [remote] in
-      var delay = Duration.milliseconds(100)
+      var retry = Retry()
       while !Task.isCancelled {
         let start = ContinuousClock.now
         do {
@@ -68,9 +78,7 @@ final class PaneDisplay: RemoteSurfaceSink {
           default:
             pane.connectionMessage = "Reconnecting terminal…"
           }
-          if ContinuousClock.now - start > .seconds(10) { delay = .milliseconds(100) }
-          try? await Task.sleep(for: delay)
-          delay = min(.seconds(5), delay * 2)
+          try? await Task.sleep(for: retry.next(after: ContinuousClock.now - start))
         }
       }
     }

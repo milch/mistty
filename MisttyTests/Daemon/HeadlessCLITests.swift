@@ -35,12 +35,32 @@ class HeadlessCLIFixture: XCTestCase {
         }
     }
 
+    func startPane(_ command: String = "/bin/cat") throws -> DaemonPaths {
+        let paths = try start()
+        try cli(paths, ["window", "create"])
+        try cli(paths, ["session", "create", "--directory", paths.directory, "--exec", command])
+        return paths
+    }
+
+    func connectGUI(_ paths: DaemonPaths) throws -> (Welcome, FileHandle) {
+        let launcher = DaemonLauncher(fixtureRoot: paths.directory, helper: URL(filePath: "/dev/null"), role: .gui)
+        let deadline = DispatchTime.now() + 4
+        while DispatchTime.now() < deadline {
+            do {
+                let welcome = try XCTUnwrap(launcher.connect())
+                return (welcome, try XCTUnwrap(launcher.takeConnection()))
+            } catch Handshake.Failure.busy { usleep(5000) }
+        }
+        throw DaemonFixture.Failure.timeout
+    }
+
     @discardableResult
     func cli(_ paths: DaemonPaths, _ args: [String], status: Int32 = 0) throws -> Data {
         let process = Process()
         process.executableURL = Bundle(for: DaemonFixture.self).bundleURL
             .deletingLastPathComponent().appendingPathComponent("MisttyCLI")
-        process.environment = ["MISTTY_SOCKET": paths.cli, "MISTTY_TEST_NO_LAUNCH": "1"]
+        DaemonFixture.isolate(process, root: paths.directory)
+        process.environment?["MISTTY_SOCKET"] = paths.cli
         process.arguments = args
         let pipe = Pipe()
         process.standardOutput = pipe

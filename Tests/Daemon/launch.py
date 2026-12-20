@@ -2,15 +2,53 @@ import contextlib
 import json
 import os
 import re
+import select
 import shutil
 import signal
 import subprocess
-import sys
+import time
 import uuid
 from pathlib import Path
 
-sys.path.insert(0, str(Path(__file__).resolve().parent))
-from continuity import children, environment, identity, require, wait_for
+
+def require(ok, message):
+    if not ok:
+        raise RuntimeError(message)
+
+
+def wait_for(condition, label):
+    deadline = time.monotonic() + 12
+    while time.monotonic() < deadline:
+        result = condition()
+        if result:
+            return result
+        time.sleep(.05)
+    raise TimeoutError(label)
+
+
+def children(pid):
+    result = subprocess.run(["/usr/bin/pgrep", "-P", str(pid)], capture_output=True)
+    require(result.returncode in (0, 1), "child enumeration")
+    return sorted(map(int, result.stdout.split()))
+
+
+def identity(pid):
+    info = subprocess.check_output(["/bin/ps", "-p", str(pid), "-o", "pid=,tty=,lstart="],
+                                   text=True).strip().split(None, 2)
+    require(len(info) == 3 and info[1] != "??", "no controlling tty")
+    return tuple(info)
+
+
+def descriptors(pid):
+    listing = subprocess.check_output(["/usr/sbin/lsof", "-nP", "-p", str(pid), "-Ff"])
+    count = len(re.findall(rb"^f\d+$", listing, re.M))
+    require(count > 0, "descriptor enumeration")
+    return count
+
+
+def environment(root):
+    return dict(HOME=str(root), XDG_STATE_HOME=str(root), CFFIXED_USER_HOME=str(root), TMPDIR=str(root),
+                PATH="/usr/bin:/bin:/usr/sbin:/sbin", LANG="en_US.UTF-8")
 
 
 class Fixture:
@@ -40,19 +78,23 @@ class Fixture:
                                        timeout=15, text=True)
 
     @contextlib.contextmanager
-    def gui(self):
-        log = self.root / "driver"
-        log.write_text("")
+    def gui(self, forced=False):
+        output = self.root / "out"
+        os.mkfifo(output)
         fifo = self.root / "in"
         os.mkfifo(fifo)
-        with open(fifo, "r+b", buffering=0) as driver:
-            cmd = ["/usr/bin/open", "-gn", "--stdout", log, "--stdin", fifo]
+        with open(fifo, "r+b", buffering=0) as driver, open(output, "r+b", buffering=0) as reader:
+            self.reader = reader
+            self.pending = b""
+            cmd = ["/usr/bin/open", "-gn", "--stdout", output, "--stdin", fifo]
             for key, value in self.env.items():
                 cmd.extend(["--env", f"{key}={value}"])
             subprocess.run([*cmd, self.app], check=True, timeout=10)
-            match = wait_for(lambda: re.search(r"attached (\d+)", log.read_text()), "GUI handshake")
+            match = re.fullmatch(rb"attached (\d+)", self.response())
+            require(match, "GUI handshake")
             pid = int(match[1])
             fifo.unlink()
+            output.unlink()
 
             def alive():
                 command = subprocess.run(["/bin/ps", "-p", str(pid), "-o", "comm="],
@@ -60,30 +102,36 @@ class Fixture:
                 return command.stdout.strip() == str(self.app / "Contents/MacOS/Mistty")
 
             require(alive(), "fixture executable")
+            self.driver = driver
             try:
-                self.driver = driver
                 yield pid
+                require(alive(), "Unexpected GUI exit")
+                if forced:
+                    os.kill(pid, signal.SIGKILL)
+                else:
+                    self.action("quit")
+                    require(self.response() == b"terminated", "AppKit quit")
+                wait_for(lambda: not alive(), "GUI exit")
             finally:
                 if alive():
-                    driver.write(b"quit\n")
-                wait_for(lambda: not alive(), "GUI exit")
+                    os.kill(pid, signal.SIGKILL)
+                    wait_for(lambda: not alive(), "GUI teardown")
 
     def action(self, action):
         self.driver.write(action.encode() + b"\n")
 
-    def inspect(self):
-        log = self.root / "driver"
-        length = log.stat().st_size
-        self.action("inspect")
+    def response(self):
+        deadline = time.monotonic() + 12
+        while b"\n" not in self.pending:
+            remaining = deadline - time.monotonic()
+            require(remaining > 0 and select.select([self.reader], [], [], remaining)[0], "GUI driver timeout")
+            self.pending += os.read(self.reader.fileno(), 65536)
+        line, self.pending = self.pending.split(b"\n", 1)
+        return line
 
-        def state():
-            with open(log) as reader:
-                reader.seek(length)
-                for line in reader:
-                    if line.startswith("{") and line.endswith("\n"):
-                        return json.loads(line)
-
-        return wait_for(state, "Inspect GUI")
+    def inspect(self, action="inspect"):
+        self.action(action)
+        return json.loads(self.response())
 
     def cleanup(self):
         if (self.root / "mistty-dev-gui.sock").exists():
@@ -96,7 +144,7 @@ def survival(force):
     fixture = Fixture()
     try:
         fixture.prepare()
-        with fixture.gui() as pid:
+        with fixture.gui(forced=force):
             call = fixture.call
             status = call("daemon", "status")
             daemon = int(re.search(r"pid (\d+)", status)[1])
@@ -106,8 +154,6 @@ def survival(force):
             pane = json.loads(call("pane", "active"))
             job, = children(daemon)
             initial = identity(job)
-            if force:
-                os.kill(pid, signal.SIGKILL)
         require(identity(job) == initial, "job after GUI exit")
         require(json.loads(call("pane", "active")) == pane, "pane after GUI exit")
         fixture.config.write_text("[daemon]\nenabled=false\n")

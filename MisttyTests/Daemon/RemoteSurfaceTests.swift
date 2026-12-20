@@ -3,7 +3,7 @@ import XCTest
 @testable import Mistty
 
 @MainActor
-final class RemoteSurfaceTests: XCTestCase {
+final class RemoteSurfaceTests: HeadlessCLIFixture {
     private final class View: RemoteSurfaceSink {
         var expected: Data? = Data([1, 2])
         var mounted = false
@@ -159,38 +159,28 @@ final class RemoteSurfaceTests: XCTestCase {
     }
 
     func testTeardownHoldsSlotAcrossRetry() throws {
-        let daemon = Handshake()
-        let hello = Hello(role: .gui)
-        var retry = ProofReconnect()
-        let first = try daemon.negotiate(hello)
-        retry.didAttach()
-        let lost = retry.after(RemoteSurface.Failure.disconnected, elapsed: .seconds(15))
-        XCTAssertEqual(lost.delay, .milliseconds(100))
-
-        XCTAssertThrowsError(try daemon.negotiate(hello)) { error in
+        let paths = try startPane()
+        var retry = PaneDisplay.Retry()
+        let (first, socket) = try connectGUI(paths)
+        XCTAssertEqual(retry.next(after: .seconds(15)), .milliseconds(100))
+        let newcomer = DaemonLauncher(fixtureRoot: paths.directory, helper: URL(filePath: "/dev/null"), role: .gui)
+        XCTAssertThrowsError(try newcomer.connect()) { error in
             XCTAssertEqual(error as? Handshake.Failure, .busy)
-            var newcomer = ProofReconnect()
-            let initial = newcomer.after(error, elapsed: .zero)
-            XCTAssertNil(initial.delay)
-            XCTAssertEqual(initial.message, "Another GUI is attached")
-            let pending = retry.after(error, elapsed: .milliseconds(1))
-            XCTAssertEqual(pending.delay, .milliseconds(200))
+            XCTAssertEqual(error.localizedDescription, "Another GUI is attached.")
         }
-        daemon.revoke(try XCTUnwrap(first.attachment))
-        let reattached = try daemon.negotiate(hello)
+        XCTAssertEqual(retry.next(after: .milliseconds(1)), .milliseconds(200))
+        XCTAssertEqual(retry.next(after: .seconds(15)), .milliseconds(100))
+        try socket.close()
+        let (reattached, replacement) = try connectGUI(paths)
         XCTAssertEqual(reattached.epoch, first.epoch)
         XCTAssertNotEqual(reattached.attachment, first.attachment)
+        try replacement.close()
     }
 
     func testPrivateDaemonRoundTrip() async throws {
-        let root = "/private/tmp/mistty-\(UUID())"
-        let paths = DaemonPaths(fixtureRoot: root)
-        let server = Process()
-        server.executableURL = Bundle(for: DaemonFixture.self).bundleURL
-            .deletingLastPathComponent().appendingPathComponent("misttyd")
-        server.arguments = ["--proof-root", root, "--", "/bin/cat"]
-        try server.run()
+        let paths = try startPane()
         let transport = DaemonClient()
+        let replica = WorkspaceReplica()
         let timeout = Task {
             try await Task.sleep(for: .seconds(8))
             transport.disconnect()
@@ -198,46 +188,51 @@ final class RemoteSurfaceTests: XCTestCase {
         defer {
             timeout.cancel()
             transport.disconnect()
-            if server.isRunning { server.terminate() }
-            server.waitUntilExit()
-            try? FileManager.default.removeItem(atPath: root)
         }
-        let deadline = ContinuousClock.now + .seconds(4)
-        func connect() async throws -> Welcome {
-            while true {
-                do { return try await transport.attach(paths: paths) }
-                catch {
-                    guard ContinuousClock.now < deadline else { throw error }
-                    try await Task.sleep(for: .milliseconds(10))
-                }
+
+        func subscribe() async throws -> (UUID, AsyncThrowingStream<PaneFrame, Error>) {
+            let (welcome, socket) = try connectGUI(paths)
+            try await transport.attach(welcome: welcome, connection: socket, replica: replica)
+            let pane = try XCTUnwrap(replica.state.activePane?.identity)
+            return (try XCTUnwrap(welcome.attachment), try await transport.subscribe(pane))
+        }
+
+        view.expected = nil
+        let (first, initial) = try await subscribe()
+        var interrupted: PaneCursor?
+        for try await frame in initial {
+            if frame.kind == .published {
+                try remote.begin(frame.cursor, attachment: first, send: transport.send)
+                continue
+            }
+            try remote.accept(frame)
+            if case .snapshotChunk = frame.kind {
+                interrupted = frame.cursor
+                break
             }
         }
-        view.expected = nil
-        let first = try await connect()
-        let previous = try XCTUnwrap(transport.cursor)
-        let initial = try await transport.subscribe(previous.pane)
-        try remote.begin(previous, attachment: XCTUnwrap(first.attachment), send: transport.send)
-        for try await frame in initial {
-            try remote.accept(frame)
-            if case .snapshotChunk = frame.kind { break }
-        }
+        let previous = try XCTUnwrap(interrupted)
         transport.disconnect()
         remote.disconnect()
         XCTAssertFalse(view.mounted)
 
-        let welcome = try await connect()
-        let cursor = try XCTUnwrap(transport.cursor)
-        XCTAssertEqual(cursor.pane, previous.pane)
-        XCTAssertNotEqual(cursor.generation, previous.generation)
-        let stream = try await transport.subscribe(cursor.pane)
-        try remote.begin(cursor, attachment: XCTUnwrap(welcome.attachment), send: transport.send)
+        let (attachment, stream) = try await subscribe()
+        XCTAssertNotEqual(attachment, first)
         var echoed = Data()
+        var published: PaneCursor?
         for try await frame in stream {
+            if frame.kind == .published {
+                XCTAssertEqual(frame.cursor.pane, previous.pane)
+                XCTAssertNotEqual(frame.cursor.generation, previous.generation)
+                published = frame.cursor
+                try remote.begin(frame.cursor, attachment: attachment, send: transport.send)
+                continue
+            }
             try remote.accept(frame)
             switch frame.kind {
             case .snapshotEnd:
                 try await transport.flushReady()
-                try remote.confirmReady(cursor)
+                try remote.confirmReady(frame.cursor)
                 view.geometry?(larger)
             case .geometry(let accepted):
                 XCTAssertEqual(accepted, larger)
@@ -248,16 +243,22 @@ final class RemoteSurfaceTests: XCTestCase {
             }
             if echoed.contains(10) { break }
         }
-        XCTAssertEqual(view.sizes, [size, larger])
+        let cursor = try XCTUnwrap(published)
+        XCTAssertEqual(view.sizes, [GridSize(columns: 80, rows: 24, pixelWidth: 0, pixelHeight: 0), larger])
         XCTAssertTrue(echoed.starts(with: "test".utf8))
         let stale = try XCTUnwrap(view.write)
-        let oversized = PaneFrame(cursor: cursor, kind: .input(attachment: try XCTUnwrap(welcome.attachment)),
+        let oversized = PaneFrame(cursor: cursor, kind: .input(attachment: attachment),
                                   bytes: Data(repeating: 0, count: 4 * 1024 * 1024))
         XCTAssertFalse(transport.send(oversized))
+        XCTAssertFalse(transport.send(PaneFrame(cursor: cursor, kind: .input(attachment: attachment),
+                                               bytes: Data([9]))))
         do {
-            try await transport.flushReady()
-            XCTFail("Writer overflow should disconnect")
+            for try await _ in stream { break }
+            XCTFail("Writer overflow must invalidate the subscription")
         } catch RemoteSurface.Failure.disconnected {}
+        try await transport.flushReady()
+        try await replica.send(.setSidebar(window: 1, visible: false))
+        XCTAssertEqual(replica.state.activeWindow?.sidebarVisible, false)
         transport.disconnect()
         remote.disconnect()
         stale(Data([9]))

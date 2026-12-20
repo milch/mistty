@@ -87,10 +87,17 @@ final class DaemonFixture {
 }
 
 extension DaemonFixture {
+    static func isolate(_ process: Process, root: String) {
+        process.currentDirectoryURL = URL(filePath: root, directoryHint: .isDirectory)
+        process.environment = ["HOME": root, "CFFIXED_USER_HOME": root, "TMPDIR": root, "XDG_STATE_HOME": root,
+                               "PATH": "/usr/bin:/bin:/usr/sbin:/sbin", "LANG": "en_US.UTF-8", "MISTTY_FIXTURE_ROOT": root]
+    }
+
     static func server(root: String) throws -> Process {
         let process = Process()
         process.executableURL = Bundle(for: DaemonFixture.self).bundleURL
             .deletingLastPathComponent().appendingPathComponent("misttyd")
+        isolate(process, root: root)
         process.arguments = ["--serve-fixture", root]
         try process.run()
         return process

@@ -32,39 +32,16 @@ public final class AttachmentServer: Sendable {
     private let guiQueue = DispatchQueue(label: "misttyd.accept")
     private let guiClients = DispatchGroup()
     private let guiCapacity = DispatchSemaphore(value: 32)
-    public typealias Session = @Sendable (Int32, Welcome) -> Void
     private let owner: SocketOwner
     private let handshake: Handshake
-    private let session: Session
-    private let workspace: WorkspaceService?
-    private let cli: @Sendable (Int32) -> Void
+    private let workspace: WorkspaceService
+    private let cli: CLIService
 
-    public convenience init(paths: DaemonPaths, handshake: Handshake = Handshake(),
-                cli: @escaping @Sendable (Int32) -> Void,
-                session: @escaping Session) throws {
-        try self.init(owner: SocketOwner.acquire(paths: paths), handshake: handshake, cli: cli, session: session)
-    }
-
-    package convenience init(owner: SocketOwner, handshake: Handshake, cli: CLIService,
-                             session: @escaping Session) throws {
-        self.init(owner: owner, handshake: handshake, workspace: cli.workspace, cli: { fd in
-            CLIRequest.serve(fd, timeoutMessage: "Daemon did not respond within 10s") { request, reply in
-                Task {
-                    do { reply(try await cli.handle(request), nil) }
-                    catch { reply(nil, error) }
-                }
-            }
-        }, session: session)
-    }
-
-    private init(owner: SocketOwner, handshake: Handshake, workspace: WorkspaceService? = nil,
-                 cli: @escaping @Sendable (Int32) -> Void,
-                 session: @escaping Session) {
+    package init(owner: SocketOwner, handshake: Handshake, cli: CLIService) {
         self.owner = owner
-        self.workspace = workspace
+        self.workspace = cli.workspace
         self.handshake = handshake
         self.cli = cli
-        self.session = session
     }
 
     public func run(ready: () -> Void = {}) throws -> Never {
@@ -118,7 +95,14 @@ public final class AttachmentServer: Sendable {
                 capacity.signal()
             }
             if let gui { negotiate(fd, gui: gui, admitted: admitted) }
-            else if admitted { cli(fd) }
+            else if admitted {
+                CLIRequest.serve(fd, timeoutMessage: "Daemon did not respond within 10s") { [cli] request, reply in
+                    Task {
+                        do { reply(try await cli.handle(request), nil) }
+                        catch { reply(nil, error) }
+                    }
+                }
+            }
         }
     }
 
@@ -153,12 +137,12 @@ public final class AttachmentServer: Sendable {
         catch { result = .failure(error) }
         defer {
             if case .success(let welcome) = result, let id = welcome.attachment {
-                workspace?.clipboard.cancel(attachment: id)
+                workspace.clipboard.cancel(attachment: id)
                 handshake.revoke(id)
-                if let workspace { Task { await workspace.detached(id) } }
+                Task { await workspace.detached(id) }
             }
         }
-        if let workspace, hello.role == .probe, case .success = result {
+        if hello.role == .probe, case .success = result {
             let done = DispatchSemaphore(value: 0)
             Task {
                 defer { done.signal() }
@@ -180,7 +164,7 @@ public final class AttachmentServer: Sendable {
         guard let response = try? JSONEncoder().encode(Handshake.Reply(result)),
               UnixSocket.sendFrame(fd: fd, payload: response),
               case .success(let welcome) = result, welcome.attachment != nil else { return }
-        if let workspace, handshake.scheduleUpgrade(for: hello) {
+        if handshake.scheduleUpgrade(for: hello) {
             Task {
                 while !Task.isCancelled {
                     do { try await Task.sleep(for: .seconds(1)) } catch { return }
@@ -191,58 +175,6 @@ public final class AttachmentServer: Sendable {
                 }
             }
         }
-        session(fd, welcome)
-    }
-}
-
-extension AttachmentServer {
-    public convenience init(paths: DaemonPaths, proofJob: @Sendable (UUID) throws -> PaneWorker) throws {
-        let owner = try SocketOwner.acquire(paths: paths)
-        let handshake = Handshake()
-        let worker = try proofJob(handshake.epoch)
-        self.init(owner: owner, handshake: handshake, cli: { _ in }) { fd, welcome in
-            guard let attachment = welcome.attachment else { return }
-            Self.stream(worker, fd: fd, attachment: attachment)
-        }
-    }
-
-    private static func stream(_ worker: PaneWorker, fd: Int32, attachment: UUID) {
-        let stream = PaneSubscription()
-        let generation = UUID()
-        let cursor: PaneCursor
-        do {
-            cursor = try worker.subscribe(generation: generation, to: stream).cursor
-        } catch {
-            let reason: PaneFrame.Reason
-            switch error {
-            case HeadlessTerminal.Failure.snapshotTooLarge: reason = .snapshotTooLarge
-            case HeadlessTerminal.Failure.continuationUnavailable: reason = .continuationUnavailable
-            default: reason = worker.writerFailure == nil ? .terminalFailure : .writerFailure
-            }
-            let failed = PaneCursor(epoch: worker.epoch, pane: worker.identity, generation: generation, sequence: 0)
-            if let payload = try? PaneFrame(cursor: failed, kind: .resync(reason)).payload() {
-                UnixSocket.sendFrame(fd: fd, payload: payload)
-            }
-            return
-        }
-        let writers = DispatchGroup()
-        defer {
-            shutdown(fd, SHUT_RDWR)
-            worker.unsubscribe(stream)
-            writers.wait()
-        }
-        guard let published = try? PaneFrame(cursor: cursor, kind: .published).payload(),
-              UnixSocket.sendFrame(fd: fd, payload: published) else { return }
-        DispatchQueue.global().async(group: writers) {
-            defer { shutdown(fd, SHUT_RDWR) }
-            while let payload = stream.nextFrame() {
-                guard UnixSocket.sendFrame(fd: fd, payload: payload) else { return }
-            }
-        }
-        do {
-            while let payload = UnixSocket.receiveFrame(fd: fd, maxSize: PaneFrame.maxSize) {
-                try worker.receive(PaneFrame(payload: payload), from: stream, attachment: attachment)
-            }
-        } catch { return }
+        WorkspaceSessionTransport.serve(fd, welcome: welcome, workspace: workspace)
     }
 }

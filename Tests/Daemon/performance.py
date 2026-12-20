@@ -5,8 +5,7 @@ import sys
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from continuity import children, descriptors, require, wait_for
-from launch import Fixture
+from launch import Fixture, children, descriptors, require, wait_for
 
 
 JOB = r"""#!/bin/sh
@@ -25,7 +24,6 @@ done
 
 def measure(app, count, mode):
     fixture = Fixture()
-    fixture.env.pop("MISTTY_PROOF_DRIVER")
     fixture.env["MISTTY_HISTORY"] = mode
     try:
         fixture.prepare(app)
@@ -45,17 +43,7 @@ def measure(app, count, mode):
         detached = descriptors(daemon)
 
         with fixture.gui() as client:
-            def reports(minimum):
-                data = (fixture.root / "driver").read_text()
-                require("rejected " not in data, "native profile failure")
-                rows = [json.loads(line) for line in data.splitlines(keepends=True)
-                        if line.startswith("{") and line.endswith("\n")]
-                return rows if len(rows) >= minimum else None
-
-            samples = []
-            while len(samples) < count:
-                samples = wait_for(lambda: reports(len(samples) + 1), "native sample")
-            require(len(samples) == count, "one native sample per pane")
+            samples = [json.loads(fixture.response()) for _ in range(count)]
             require({row["pane"] for row in samples} == set(range(1, count + 1)), "visible panes")
             require(all(row["ready"] == (mode == "ready") and
                         (row["history_ns"] > 0) == (mode == "ready") for row in samples), "native decoder")

@@ -21,19 +21,24 @@ def gaps(screen):
     return len(expected - set(actual)), len(actual) - len(set(actual))
 
 
+def wait_for(name):
+    deadline = time.monotonic() + 30
+    while not Path(name).exists():
+        if time.monotonic() >= deadline:
+            sys.exit(1)
+        time.sleep(.01)
+
+
 def write():
     tty.setraw(0)
     for cycle in range(CYCLES + 1):
-        deadline = time.monotonic() + 30
-        while not Path(f"go-{cycle}").exists():
-            if time.monotonic() >= deadline:
-                sys.exit(1)
-            time.sleep(.01)
+        wait_for(f"go-{cycle}")
         sys.stdout.buffer.write(lines(cycle * BATCH, (cycle + 1) * BATCH))
         if cycle == 0:
             sys.stdout.buffer.write(QUERY)
         sys.stdout.flush()
         Path(f"sent-{cycle}").touch()
+    wait_for("detached")
     data = b""
     while select.select([0], [], [], 1)[0]:
         chunk = os.read(0, 4096)

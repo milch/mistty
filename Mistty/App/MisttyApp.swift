@@ -33,14 +33,6 @@ enum MisttyMain {
   }
 
   static func main() {
-    if CommandLine.arguments.contains("--daemon-proof") {
-      #if DEBUG
-        ProofWindow.run()
-        return
-      #else
-        exit(EX_USAGE)
-      #endif
-    }
     #if DEBUG || MISTTY_PROFILE
       let fixture = Bundle.main.bundleIdentifier?.hasPrefix("com.mistty.fixture.") == true
       if fixture || DaemonMode.fixtureRoot != nil {

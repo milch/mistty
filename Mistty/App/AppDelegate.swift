@@ -1,5 +1,8 @@
 import AppKit
 import Foundation
+#if DEBUG
+  import GhosttyKit
+#endif
 import MisttyShared
 
 @MainActor
@@ -44,6 +47,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     reconnect?.cancel()
     coordinator?.quit()
     client.disconnect()
+    #if DEBUG || MISTTY_PROFILE
+      if DaemonMode.fixtureRoot != nil {
+        FileHandle.standardOutput.write(Data("terminated\n".utf8))
+      }
+    #endif
   }
 
   func applicationDidFinishLaunching(_ notification: Notification) {
@@ -174,6 +182,26 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private var copied = false
     private var popupInputBlocked = false
 
+    private func typeFixtureKeys(_ keys: String, in terminal: TerminalSurfaceView, window: NSWindow) {
+      let codes: [Character: UInt16] = [
+        "i": 34, "m": 46, "s": 1, "t": 17, "y": 16, "p": 35, "r": 15, "o": 31, "f": 3,
+        "\u{1b}": 53, ":": 41, "q": 12, "!": 18, "\r": 36
+      ]
+      for key in keys {
+        let shift = key == ":" || key == "!"
+        for eventType in [NSEvent.EventType.keyDown, .keyUp] {
+          guard let code = codes[key],
+             let event = NSEvent.keyEvent(with: eventType, location: .zero,
+               modifierFlags: shift ? [.shift] : [], timestamp: ProcessInfo.processInfo.systemUptime,
+               windowNumber: window.windowNumber, context: nil, characters: String(key),
+               charactersIgnoringModifiers: String(key), isARepeat: false, keyCode: code)
+          else { exit(EX_DATAERR) }
+          if eventType == .keyDown { terminal.keyDown(with: event) }
+          else { terminal.keyUp(with: event) }
+        }
+      }
+    }
+
     private func driveFixture(_ action: String, coordinator: WindowCoordinator) {
       if action == "quit" { NSApp.terminate(nil); return }
       if action == "disconnect" { client.disconnect(); return }
@@ -183,7 +211,27 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
       let active = session?.activePopup?.pane ?? session?.activeTab?.activePane
       let surface = active?.surfaceViewIfLoaded
       let window = surface?.window
-      if action == "inspect" {
+      if action == "screen" {
+        var info = stat()
+        guard fstat(STDOUT_FILENO, &info) == 0, info.st_mode & S_IFMT == S_IFIFO else { exit(EX_USAGE) }
+        var state: [String: Any] = [:]
+        if let surface, let native = surface.surface, surface.remote != nil, let window,
+           window.isVisible, window.firstResponder === surface, let grid = surface.viewportGridSize() {
+          window.displayIfNeeded()
+          ghostty_surface_draw(native)
+          if let viewport = surface.readText(startRow: 0, startCol: 0, endRow: grid.rows - 1,
+                                             endCol: grid.cols - 1),
+             let screen = surface.readText(startRow: 0, startCol: 0, endRow: Int(UInt32.max),
+                                           endCol: grid.cols - 1, pointTag: GHOSTTY_POINT_SCREEN) {
+            state = ["columns": grid.cols, "rows": grid.rows, "viewport": viewport, "screen": screen]
+          }
+        }
+        guard let data = try? JSONSerialization.data(withJSONObject: state) else { exit(EX_DATAERR) }
+        FileHandle.standardOutput.write(data + [10])
+      } else if let keys = ["edit": "imisty", "append": "proof", "exit": "\u{1b}:q!\r"][action],
+                let window, let surface, window.firstResponder === surface {
+        typeFixtureKeys(keys, in: surface, window: window)
+      } else if action == "inspect" {
         let views = coordinator.replica.state.panes.compactMap { coordinator.resolve($0.identity)?.surfaceViewIfLoaded }
         let mounted = views.filter { $0.remote != nil && $0.window?.isVisible == true && $0.bounds.width > 0 }
         let text = surface?.viewportGridSize().flatMap {
