@@ -89,16 +89,27 @@ public final class SocketOwner: Sendable {
         return Data(([path == paths.gui ? "gui" : "cli"] + values).joined(separator: " ").utf8)
     }
 
-    package func withdrawEndpoints() {
-        published.withLock { records in
-            for (path, record) in records {
-                var info = stat()
-                guard lstat(path, &info) == 0, info.st_uid == geteuid(), info.st_nlink == 1,
-                      identity(path, info) == record else { continue }
-                _ = unlink(path)
+    package func withdrawEndpoints() -> Bool {
+        for attempt in 0..<3 {
+            if attempt > 0 { usleep(10_000) }
+            let complete = published.withLock { records in
+                for (path, record) in records {
+                    var info = stat()
+                    if lstat(path, &info) != 0 {
+                        if errno == ENOENT { records[path] = nil }
+                        continue
+                    }
+                    guard info.st_uid == geteuid(), info.st_nlink == 1, identity(path, info) == record else {
+                        records[path] = nil
+                        continue
+                    }
+                    if unlink(path) == 0 || errno == ENOENT { records[path] = nil }
+                }
+                return records.isEmpty
             }
-            records.removeAll()
+            if complete { return true }
         }
+        return false
     }
 
     public final class Listener: Sendable {

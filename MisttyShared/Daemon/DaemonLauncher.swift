@@ -112,10 +112,15 @@ package struct DaemonLauncher: Sendable {
     }
 
     package func connect() throws -> Welcome? {
-        try negotiate(Hello(role: role))?.welcome
+        #if DEBUG
+        if fixtureRoot != nil, ProcessInfo.processInfo.environment["MISTTY_FIXTURE_INCOMPATIBLE"] == "1" {
+            return try negotiate(Hello(role: role, codec: "untested"))?.welcome
+        }
+        #endif
+        return try negotiate(Hello(role: role))?.welcome
     }
 
-    private func negotiate(_ hello: Hello) throws -> Handshake.Reply? {
+    func negotiate(_ hello: Hello) throws -> Handshake.Reply? {
         let fd = UnixSocket.connect(path: paths.gui, nonBlocking: true)
         guard fd >= 0 else {
             if errno == ENOENT || errno == ECONNREFUSED { return nil }
@@ -128,10 +133,7 @@ package struct DaemonLauncher: Sendable {
               let payload = UnixSocket.receiveFrame(fd: fd, maxSize: Handshake.maxSize, deadline: .now() + 10)
         else { throw Startup.timedOut }
         let reply = try JSONDecoder().decode(Handshake.Reply.self, from: payload)
-        if let error = reply.error { throw error }
-        guard let welcome = reply.welcome, welcome.version == 1, welcome.codec == hello.codec,
-              (welcome.attachment != nil) == (hello.role == .gui),
-              reply.status == nil || reply.status?.epoch == welcome.epoch else { throw Startup.invalid }
+        _ = try reply.validated(for: hello)
         if hello.role == .gui { connection.withLock { $0 = handle } }
         return reply
     }

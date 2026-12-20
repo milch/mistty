@@ -60,6 +60,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
       if DaemonMode.enabled {
         do { welcome = try await launcher.connectOrStart(.GUI) }
         catch Startup.recovery {
+          #if DEBUG
+            if DaemonMode.fixtureRoot != nil { throw Startup.recovery }
+          #endif
           let alert = NSAlert()
           alert.messageText = "Mistty daemon jobs were lost"
           alert.informativeText = "Restore the saved workspace with new jobs, or discard it and start fresh."
@@ -99,6 +102,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         }
       #endif
     } catch {
+      #if DEBUG
+        if DaemonMode.fixtureRoot != nil {
+          FileHandle.standardOutput.write(Data("rejected \(error.localizedDescription)\n".utf8))
+          NSApp.terminate(nil)
+          return
+        }
+      #endif
       if case Handshake.Failure.busy = error,
          let identifier = Bundle.main.bundleIdentifier,
          NSRunningApplication.runningApplications(withBundleIdentifier: identifier).contains(where: {
@@ -139,8 +149,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         } catch Handshake.Failure.changed {
           coordinator.replica.connectionMessage = "The daemon changed. Relaunch Mistty to attach."
           return
-        } catch Handshake.Failure.incompatible {
-          coordinator.replica.connectionMessage = "Reconnect using a compatible version of Mistty."
+        } catch let mismatch as Handshake.Incompatibility {
+          coordinator.replica.connectionMessage = mismatch.localizedDescription
           return
         } catch {
           continue
@@ -183,6 +193,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
           "columns": surface?.viewportGridSize()?.cols ?? 0,
           "font": MisttyConfig.current.fontSize ?? -1,
           "menus": items.map(\.title),
+          "build": Handshake.build,
+          "owner": welcome?.build ?? "",
+          "codec": welcome?.codec ?? "",
           "attachment": coordinator.replica.isReady ? welcome?.attachment?.uuidString ?? "" : "",
           "panes": coordinator.replica.state.panes.count,
           "key": store.focusedWindow()?.id ?? -1

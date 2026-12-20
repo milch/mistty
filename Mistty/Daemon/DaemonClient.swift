@@ -288,18 +288,15 @@ private final class Connection: Sendable {
                     let fd = UnixSocket.connect(path: paths.gui, nonBlocking: true)
                     guard fd >= 0 else { throw POSIXError(POSIXErrorCode(rawValue: errno) ?? .EIO) }
                     let channel = Connection(fd: fd)
-                    let hello = try JSONEncoder().encode(Hello(role: .gui))
+                    let request = Hello(role: .gui)
+                    let hello = try JSONEncoder().encode(request)
                     guard UnixSocket.sendFrame(fd: fd, payload: hello),
                           let bytes = UnixSocket.receiveFrame(fd: fd, maxSize: Handshake.maxSize,
                                                               deadline: .now() + 3) else {
                         throw RemoteSurface.Failure.disconnected
                     }
                     let reply = try JSONDecoder().decode(Handshake.Reply.self, from: bytes)
-                    if let error = reply.error { throw error }
-                    guard let welcome = reply.welcome, welcome.attachment != nil,
-                          welcome.version == 1, welcome.codec == Handshake.codec else {
-                        throw Handshake.Failure.incompatible
-                    }
+                    let welcome = try reply.validated(for: request)
                     let frame = try channel.read(deadline: .now() + 10)
                     guard frame.cursor.epoch == welcome.epoch else { throw RemoteSurface.Failure.invalidStream }
                     if case .resync(let reason) = frame.kind { throw RemoteSurface.Failure.resync(reason) }

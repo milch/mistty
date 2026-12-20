@@ -1,8 +1,34 @@
 import Darwin
 import Foundation
 import MisttyShared
+import os
 
 public final class AttachmentServer: Sendable {
+    final class Admission: Sendable {
+        private let state = OSAllocatedUnfairLock(initialState: (clients: 0, retiring: false))
+
+        func enter() -> Bool {
+            state.withLock {
+                guard !$0.retiring else { return false }
+                $0.clients += 1
+                return true
+            }
+        }
+
+        func leave() { state.withLock { $0.clients -= 1 } }
+
+        func reserveIdle() -> Bool {
+            state.withLock {
+                guard $0.clients == 0, !$0.retiring else { return false }
+                $0.retiring = true
+                return true
+            }
+        }
+
+        func resume() { state.withLock { $0.retiring = false } }
+    }
+
+    private let admission = Admission()
     public typealias Session = @Sendable (Int32, Welcome) -> Void
     private let owner: SocketOwner
     private let handshake: Handshake
@@ -61,9 +87,15 @@ public final class AttachmentServer: Sendable {
                 close(fd)
                 continue
             }
-            DispatchQueue.global().async {
+            guard admission.enter() else {
+                close(fd)
+                capacity.signal()
+                continue
+            }
+            DispatchQueue.global().async { [admission] in
                 defer {
                     close(fd)
+                    admission.leave()
                     capacity.signal()
                 }
                 serve(fd)
@@ -92,7 +124,9 @@ public final class AttachmentServer: Sendable {
                 do { reply.status = try await workspace.manage(stop: hello.stop) }
                 catch { reply = Handshake.Reply(.failure(error as? Handshake.Failure ?? .shutdownFailed)) }
                 let stopping = hello.stop != nil && reply.status != nil
-                if stopping { owner.withdrawEndpoints() }
+                if stopping && !owner.withdrawEndpoints() {
+                    reply = Handshake.Reply(.failure(.withdrawalFailed))
+                }
                 if let data = try? JSONEncoder().encode(reply) {
                     UnixSocket.sendFrame(fd: fd, payload: data)
                 }
@@ -104,6 +138,16 @@ public final class AttachmentServer: Sendable {
         guard let response = try? JSONEncoder().encode(Handshake.Reply(result)),
               UnixSocket.sendFrame(fd: fd, payload: response),
               case .success(let welcome) = result, welcome.attachment != nil else { return }
+        if let workspace, handshake.scheduleUpgrade(for: hello) {
+            Task {
+                while !Task.isCancelled {
+                    do { try await Task.sleep(for: .seconds(1)) } catch { return }
+                    if await workspace.retireIfIdle(admission: admission) {
+                        exit(owner.withdrawEndpoints() ? EXIT_SUCCESS : EXIT_FAILURE)
+                    }
+                }
+            }
+        }
         session(fd, welcome)
     }
 }

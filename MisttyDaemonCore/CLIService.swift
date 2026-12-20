@@ -182,9 +182,7 @@ private extension WorkspaceService {
         case "openPopup", "togglePopup", "listPopups":
             return try popupCommand(request)
         case "getVersion":
-            let info = Bundle(url: bundleURL)?.infoDictionary
-            return VersionResponse(version: info?["CFBundleShortVersionString"] as? String ?? "unknown",
-                                   bundleIdentifier: info?["CFBundleIdentifier"] as? String ?? "unknown")
+            return version
         case "reloadConfig":
             try reloadConfig()
         default:

@@ -171,6 +171,8 @@ struct ProofReconnect {
         switch error {
         case Handshake.Failure.busy where !previouslyAttached:
             return ("Another GUI is attached", nil)
+        case let mismatch as Handshake.Incompatibility:
+            return (mismatch.localizedDescription, nil)
         case Handshake.Failure.incompatible:
             return ("Incompatible daemon", nil)
         case let failure as POSIXError where failure.code == .EPERM:

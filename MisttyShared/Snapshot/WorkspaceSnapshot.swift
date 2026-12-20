@@ -6,6 +6,7 @@ public struct WorkspaceSnapshot: Codable, Sendable, Equatable {
   public let version: Int
   public let windows: [WindowSnapshot]
   public let activeWindowID: Int?
+  package var idleUpgrade: Bool?
 
   /// Set when decoding a payload whose version is neither 1 (migrated) nor
   /// the current version. Callers bail to empty state with a log line.
@@ -24,6 +25,7 @@ public struct WorkspaceSnapshot: Codable, Sendable, Equatable {
     case version
     case windows
     case activeWindowID
+    case idleUpgrade
     // v1 fields (read-only during migration)
     case sessions
     case activeSessionID
@@ -36,6 +38,7 @@ public struct WorkspaceSnapshot: Codable, Sendable, Equatable {
     if decodedVersion == 2 {
       self.version = 2
       self.windows = try container.decode([WindowSnapshot].self, forKey: .windows)
+      self.idleUpgrade = try container.decodeIfPresent(Bool.self, forKey: .idleUpgrade)
       self.activeWindowID = try container.decodeIfPresent(Int.self, forKey: .activeWindowID)
       self.unsupportedVersion = nil
     } else if decodedVersion == 1 {
@@ -63,6 +66,7 @@ public struct WorkspaceSnapshot: Codable, Sendable, Equatable {
     var container = encoder.container(keyedBy: CodingKeys.self)
     try container.encode(version, forKey: .version)
     try container.encode(windows, forKey: .windows)
+    try container.encodeIfPresent(idleUpgrade, forKey: .idleUpgrade)
     try container.encodeIfPresent(activeWindowID, forKey: .activeWindowID)
   }
 }

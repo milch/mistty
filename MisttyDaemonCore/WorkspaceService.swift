@@ -20,6 +20,7 @@ package actor WorkspaceService {
     package nonisolated let epoch: UUID
     let launcher: JobLauncher
     let bundleURL: URL
+    let version: VersionResponse
     var popups: [PopupDefinition] { config.popups }
     private lazy var registry = PaneRegistry(epoch: epoch, handshake: handshake, clipboard: clipboard,
                                              policy: config.terminal) { [weak self] pane, event in
@@ -33,6 +34,9 @@ package actor WorkspaceService {
         epoch = handshake.epoch
         self.launcher = launcher
         self.bundleURL = bundleURL
+        let info = Bundle(url: bundleURL)?.infoDictionary
+        version = VersionResponse(version: info?["CFBundleShortVersionString"] as? String ?? "unknown",
+                                  bundleIdentifier: info?["CFBundleIdentifier"] as? String ?? "unknown")
         config = (try? DaemonConfig(home: launcher.home)) ?? DaemonConfig()
     }
 
@@ -46,8 +50,10 @@ package actor WorkspaceService {
         do { saved = try store.load() }
         catch { return .refuse }
         let status: CheckpointState = saved.map { $0.windows.isEmpty ? .empty : .populated } ?? .absent
-        let decision = Recovery.decide(owner: .missing, checkpoint: status, intent: intent)
-        let snapshot: WorkspaceSnapshot
+        let idleUpgrade = saved?.idleUpgrade == true && saved?.windows.allSatisfy { $0.sessions.isEmpty } == true
+        let decision = idleUpgrade && intent != .fresh ? StartDecision.restore
+            : Recovery.decide(owner: .missing, checkpoint: status, intent: intent)
+        var snapshot: WorkspaceSnapshot
         switch decision {
         case .initialize, .fresh: snapshot = .empty
         case .import:
@@ -59,10 +65,11 @@ package actor WorkspaceService {
             snapshot = saved
         case .choose, .refuse, .recoveryRequired, .attach: return decision
         }
+        snapshot.idleUpgrade = nil
         checkpoint = store
         defer { if revision == 0 { checkpoint = nil } }
         try model.restore(snapshot) { next in
-            let staged = decision == .restore ? nil : try checkpoint?.stage(snapshot)
+            let staged = decision == .restore && !idleUpgrade ? nil : try checkpoint?.stage(snapshot)
             let commands = snapshot.commands(using: .load(home: launcher.home))
             try registry.reconcile(from: state, to: next, command: nil, bundleURL: bundleURL,
                                    launcher: launcher, restoring: commands) {
@@ -80,9 +87,29 @@ package actor WorkspaceService {
         return decision
     }
 
+    private var upgradeAction: UpgradeAction {
+        guard registry.count == 0, pendingExits.isEmpty else { return .keepOwner }
+        return handshake.upgradeAction(activeSessions: state.sessions.count)
+    }
+
+    func retireIfIdle(admission: AttachmentServer.Admission) -> Bool {
+        guard !stopping, upgradeAction == .exitWhenIdle, let checkpoint, admission.reserveIdle() else { return false }
+        do {
+            var snapshot = try state.snapshot(capture: capture)
+            if !snapshot.windows.isEmpty { snapshot.idleUpgrade = true }
+            try checkpoint.save(snapshot)
+        } catch {
+            admission.resume()
+            return false
+        }
+        stopping = true
+        metadataTask?.cancel()
+        return true
+    }
+
     func manage(stop: DaemonStatus?) throws(Handshake.Failure) -> DaemonStatus {
         let current = DaemonStatus(epoch: epoch, revision: revision, windows: state.windows.count,
-                                   panes: state.panes.count, pid: getpid())
+                                   panes: state.panes.count, pid: getpid(), action: upgradeAction)
         guard !stopping else { throw .shutdownFailed }
         guard let stop else { return current }
         guard current == stop else { throw .changed }
