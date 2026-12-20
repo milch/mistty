@@ -9,7 +9,7 @@ public final class ConnectionBudget: Sendable {
         remaining = OSAllocatedUnfairLock(initialState: limit)
     }
 
-    fileprivate func reserve(_ count: Int) -> Bool {
+    func reserve(_ count: Int) -> Bool {
         remaining.withLock {
             guard $0 >= count else { return false }
             $0 -= count
@@ -17,10 +17,11 @@ public final class ConnectionBudget: Sendable {
         }
     }
 
-    fileprivate func release(_ count: Int) { remaining.withLock { $0 += count } }
+    func release(_ count: Int) { remaining.withLock { $0 += count } }
 }
 
 public final class PaneSubscription: @unchecked Sendable {
+    let activity = AsyncStream<Void>.makeStream(bufferingPolicy: .bufferingNewest(1))
     private let condition = NSCondition()
     private let budget: ConnectionBudget
     private let limit: Int
@@ -56,6 +57,7 @@ public final class PaneSubscription: @unchecked Sendable {
             size: cut.size, configRevision: cut.configRevision, byteCount: cut.bytes.count))
         snapshot = cut.bytes
         condition.signal()
+        activity.continuation.yield()
     }
 
     func enqueue(sequence: UInt64, event: PaneEvent) {
@@ -77,6 +79,7 @@ public final class PaneSubscription: @unchecked Sendable {
         queued += payload.count
         live.append(payload)
         condition.signal()
+        activity.continuation.yield()
     }
 
     func accepts(_ frame: PaneFrame, attachment: UUID) -> Bool {
@@ -109,12 +112,23 @@ public final class PaneSubscription: @unchecked Sendable {
         budget.release(queued)
         queued = 0
         condition.broadcast()
+        activity.continuation.yield()
+        activity.continuation.finish()
     }
 
-    public func nextFrame() -> Data? {
+    var readyCursor: PaneCursor? {
         condition.lock()
         defer { condition.unlock() }
-        while !closed && snapshot == nil && live.isEmpty { condition.wait() }
+        return ready && !closed ? cursor : nil
+    }
+
+    public func nextFrame(blocking: Bool = true) -> Data? {
+        condition.lock()
+        defer { condition.unlock() }
+        while !closed && snapshot == nil && live.isEmpty {
+            guard blocking else { return nil }
+            condition.wait()
+        }
         if let control {
             self.control = nil
             return try? control.payload()

@@ -71,6 +71,16 @@ package struct IntegrationConfig: Sendable, Equatable {
     }
 }
 
+public struct TerminalPolicy: Sendable {
+    static let maximumBytes = 50_000_000
+    package var scrollbackBytes = maximumBytes
+    package var scrollbackLines: Int?
+    package var cursorStyle = "block"
+    package var blink = true
+
+    public init() {}
+}
+
 package struct LaunchConfig {
     package var integrations = IntegrationConfig()
     package var command: String?
@@ -79,17 +89,23 @@ package struct LaunchConfig {
     package var waitAfterCommand = false
     package var overrides: [String: String] = [:]
     private var features: Set<String> = ["cursor", "path", "title"]
-    private var blink = true
+    package var terminal = TerminalPolicy()
 
     package var shellFeatures: String? {
         guard !features.isEmpty else { return nil }
-        return features.sorted().map { $0 == "cursor" ? "cursor:" + (blink ? "blink" : "steady") : $0 }
+        return features.sorted().map { $0 == "cursor" ? "cursor:" + (terminal.blink ? "blink" : "steady") : $0 }
             .joined(separator: ",")
     }
 
     package init(home: URL) {
         let directory = home.appendingPathComponent(".config/mistty")
-        if let raw = try? String(contentsOf: directory.appendingPathComponent("ghostty.conf"), encoding: .utf8) {
+        let toml = try? String(contentsOf: directory.appendingPathComponent("config.toml"), encoding: .utf8)
+        let raw = try? String(contentsOf: directory.appendingPathComponent("ghostty.conf"), encoding: .utf8)
+        self.init(ghostty: raw, table: toml.flatMap { try? TOMLTable(string: $0) })
+    }
+
+    init(ghostty raw: String?, table: TOMLTable?) {
+        if let raw {
             for line in raw.split(whereSeparator: \.isNewline) {
                 guard let i = line.firstIndex(of: "=") else { continue }
                 let key = line[..<i].trimmingCharacters(in: .whitespaces)
@@ -101,8 +117,12 @@ package struct LaunchConfig {
                 apply(key, value)
             }
         }
-        if let toml = try? String(contentsOf: directory.appendingPathComponent("config.toml"), encoding: .utf8),
-           let table = try? TOMLTable(string: toml) {
+        if let table {
+            if let style = table["cursor_style"]?.string, !style.isEmpty { terminal.cursorStyle = style }
+            if let lines = table["scrollback_lines"]?.int, lines >= 0 {
+                if lines == 0 { terminal.scrollbackBytes = 0 }
+                else { terminal.scrollbackLines = lines }
+            }
             integrations = IntegrationConfig(table: table["integrations"]?.table)
             if let ghostty = table["ghostty"]?.table {
                 for entry in GhosttyPassthroughConfig.parse(ghostty).entries {
@@ -117,7 +137,14 @@ package struct LaunchConfig {
         case "command": command = value.isEmpty ? nil : value
         case "term": term = value.isEmpty ? "xterm-ghostty" : value
         case "wait-after-command": waitAfterCommand = value == "true"
-        case "cursor-style-blink": blink = value != "false"
+        case "cursor-style-blink": terminal.blink = value != "false"
+        case "cursor-style": terminal.cursorStyle = value
+        case "scrollback-limit", "scrollback-limit-bytes":
+            if let bytes = Int(value), bytes >= 0 { terminal.scrollbackBytes = min(bytes, TerminalPolicy.maximumBytes) }
+            else if value == "unlimited" || value.isEmpty { terminal.scrollbackBytes = TerminalPolicy.maximumBytes }
+        case "scrollback-limit-lines":
+            if let lines = Int(value), lines >= 0 { terminal.scrollbackLines = lines }
+            else if value == "unlimited" || value.isEmpty { terminal.scrollbackLines = nil }
         case "shell-integration": shellIntegration = value
         case "shell-integration-features":
             for part in value.split(separator: ",") {

@@ -91,6 +91,10 @@ final class AgentMonitor {
     func apply(_ effects: [ScopedEffect], pane: PaneIdentity, notificationsEnabled: Bool) {
         for item in effects {
             switch item.effect {
+            case .geometry(let grid):
+                if model.state.panes.first(where: { $0.identity == pane })?.size != grid {
+                    _ = try? model.update(pane, .geometry(grid))
+                }
             case .bell:
                 if focus?.pane != pane || focus?.attachment != item.attachment ||
                    item.attachment != handshake.currentAttachment {
@@ -102,13 +106,17 @@ final class AgentMonitor {
                     _ = try? model.update(pane, .title(title))
                 }
             case .pwd(let value):
+                let directory: URL?
                 if value.isEmpty {
-                    _ = try? model.update(pane, .directory(nil))
+                    directory = nil
                 } else if value.hasPrefix("/") {
-                    _ = try? model.update(pane, .directory(URL(filePath: value, directoryHint: .isDirectory)))
+                    directory = URL(filePath: value, directoryHint: .isDirectory)
                 } else if let url = URL(string: value), url.isFileURL, url.path.hasPrefix("/"),
                           ["", "localhost", ProcessInfo.processInfo.hostName].contains(url.host ?? "") {
-                    _ = try? model.update(pane, .directory(URL(filePath: url.path, directoryHint: .isDirectory)))
+                    directory = URL(filePath: url.path, directoryHint: .isDirectory)
+                } else { continue }
+                if model.state.panes.first(where: { $0.identity == pane })?.currentWorkingDirectory != directory {
+                    _ = try? model.update(pane, .directory(directory))
                 }
             case .progress(let progress):
                 if model.state.panes.first(where: { $0.identity == pane })?.progress != progress {
@@ -266,7 +274,19 @@ extension WorkspaceService {
         agents.focus(pane, attachment: attachment)
     }
 
+    func focusVisible(_ pane: PaneIdentity?, through sequence: UInt64, panes: PaneMultiplexer) {
+        guard self.panes === panes, handshake.currentAttachment == panes.attachment else { return }
+        if let pane, !panes.visible(pane) { return }
+        focus(pane, attachment: panes.attachment)
+        if let pane { review(pane, through: sequence, attachment: panes.attachment) }
+    }
+
+    func hidden(_ pane: PaneIdentity, attachment: UUID) {
+        if terminalFocus?.pane == pane { focus(nil, attachment: attachment) }
+    }
+
     package func detached(_ attachment: UUID) {
+        if panes?.attachment == attachment { panes = nil }
         guard let old = terminalFocus, old.attachment == attachment else { return }
         worker(old.pane)?.focus(false, attachment: attachment)
         terminalFocus = nil

@@ -165,7 +165,12 @@ private extension WorkspaceService {
                 throw MisttyIPC.error(.invalidArgument, "Pane target is stale")
             }
             guard let worker = worker(pane.identity) else { throw WorkspaceError.notFound }
-            if request.method == "getText" { return try await GetTextResponse(text: worker.gridText()) }
+            if request.method == "getText" {
+                let viewport = await panes?.viewport(pane.identity)
+                guard self.worker(pane.identity) === worker else { throw WorkspaceError.notFound }
+                if let viewport { return GetTextResponse(text: viewport) }
+                return try await GetTextResponse(text: worker.gridText())
+            }
             let command = request.method == "runCommand" || request.method == "checkedRunCommand"
             let text = try request.required(command ? "command" : "keys")
             var bytes = Data(text.utf8)

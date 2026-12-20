@@ -9,6 +9,22 @@ final class DaemonClient {
     private typealias Channel = AttachmentChannel<GUIControl, DaemonControl>
     private var channel: Channel?
     private var replica: WorkspaceReplica?
+    private var welcome: Welcome?
+    private var inboxes: [PaneIdentity: Inbox] = [:]
+    private var buffered = 0
+    var viewport: ((PaneCursor) -> String?)?
+    var onReload: ((UInt64?) -> Void)?
+
+    @MainActor
+    private final class Inbox {
+        let generation = UUID()
+        var cursor: PaneCursor?
+        var frames: [PaneFrame?] = []
+        var head = 0
+        var cost = 0
+        var waiting: CheckedContinuation<PaneFrame?, Error>?
+    }
+
     private var connection: Connection?
     var clipboard: Clipboard?
     private(set) var cursor: PaneCursor?
@@ -30,6 +46,7 @@ final class DaemonClient {
                 throw RemoteSurface.Failure.invalidStream
             }
             self.replica = replica
+            self.welcome = welcome
             try replica.attach(initial) { control in
                 guard channel.enqueue(.control(control)) else {
                     channel.disconnect()
@@ -78,7 +95,33 @@ final class DaemonClient {
                     throw RemoteSurface.Failure.disconnected
                 }
             }
-        case .pane: throw RemoteSurface.Failure.invalidStream
+        case .control(.reloaded(let revision)): onReload?(revision)
+        case .control(.reloadFailed): onReload?(nil)
+        case .control(.viewport(let id, let cursor)):
+            let current = inboxes[cursor.pane]?.cursor == cursor
+            let text = current ? viewport?(cursor) : nil
+            let value = (text?.utf8.count ?? 0) <= PaneFrame.maxChunk ? text : nil
+            if channel?.enqueue(.control(.viewport(id, cursor, value))) != true, value != nil {
+                _ = channel?.enqueue(.control(.viewport(id, cursor, nil)))
+            }
+        case .pane(let frame):
+            let cursor = frame.cursor
+            guard let inbox = inboxes[cursor.pane], inbox.generation == cursor.generation,
+                  cursor.epoch == welcome?.epoch else { return }
+            if case .published = frame.kind { inbox.cursor = cursor }
+            if let waiting = inbox.waiting {
+                inbox.waiting = nil
+                waiting.resume(returning: frame)
+                return
+            }
+            let cost = frame.bytes.count + 512
+            guard inbox.cost + cost <= 4 * 1024 * 1024, buffered + cost <= 16 * 1024 * 1024 else {
+                unsubscribe(cursor.pane)
+                return
+            }
+            inbox.frames.append(frame)
+            inbox.cost += cost
+            buffered += cost
         }
     }
 
@@ -96,6 +139,24 @@ final class DaemonClient {
     }
 
     func subscribe(_ pane: PaneIdentity) async throws -> AsyncThrowingStream<PaneFrame, Error> {
+        if let channel {
+            guard inboxes[pane] == nil, let welcome else { throw RemoteSurface.Failure.invalidStream }
+            let inbox = Inbox()
+            guard channel.enqueue(.control(.subscribe(pane, generation: inbox.generation))) else {
+                throw RemoteSurface.Failure.disconnected
+            }
+            inboxes[pane] = inbox
+            return AsyncThrowingStream(unfolding: { [weak self] in
+                guard let self else { return nil }
+                return try await withTaskCancellationHandler {
+                    try await self.next(pane, inbox: inbox, epoch: welcome.epoch)
+                } onCancel: {
+                    Task { @MainActor in
+                        if self.inboxes[pane] === inbox { self.unsubscribe(pane) }
+                    }
+                }
+            })
+        }
         guard !subscribed, let connection, cursor?.pane == pane else {
             throw RemoteSurface.Failure.invalidStream
         }
@@ -109,12 +170,70 @@ final class DaemonClient {
         })
     }
 
+    private func next(_ pane: PaneIdentity, inbox: Inbox, epoch: UUID) async throws -> PaneFrame? {
+        try Task.checkCancellation()
+        guard inboxes[pane] === inbox, welcome?.epoch == epoch else { throw RemoteSurface.Failure.disconnected }
+        guard inbox.waiting == nil else { throw RemoteSurface.Failure.invalidStream }
+        if inbox.frames.isEmpty {
+            return try await withCheckedThrowingContinuation { inbox.waiting = $0 }
+        }
+        guard let frame = inbox.frames[inbox.head] else { throw RemoteSurface.Failure.invalidStream }
+        inbox.frames[inbox.head] = nil
+        inbox.head += 1
+        if inbox.head * 2 >= inbox.frames.count {
+            inbox.frames.removeFirst(inbox.head)
+            inbox.head = 0
+        }
+        let cost = frame.bytes.count + 512
+        inbox.cost -= cost
+        buffered -= cost
+        return frame
+    }
+
+    func unsubscribe(_ pane: PaneIdentity) {
+        guard let inbox = inboxes.removeValue(forKey: pane) else { return }
+        inbox.waiting?.resume(returning: nil)
+        inbox.waiting = nil
+        buffered -= inbox.cost
+        inbox.frames.removeAll()
+        if channel?.enqueue(.control(.unsubscribe(pane, generation: inbox.generation))) == false {
+            channel?.disconnect()
+        }
+    }
+
+    private func control(_ request: GUIControl) {
+        if channel?.enqueue(.control(request)) == false { channel?.disconnect() }
+    }
+
+    func reportFocus(_ pane: PaneIdentity?, through sequence: UInt64) {
+        control(.focus(pane, through: sequence))
+    }
+
+    func reply(_ decision: ClipboardReply) {
+        guard decision.key.attachment == welcome?.attachment else { return }
+        control(.clipboard(decision))
+    }
+
+    func reloadConfig() { control(.reload) }
+
     func send(_ frame: PaneFrame) -> Bool {
+        if let channel {
+            guard inboxes[frame.cursor.pane]?.cursor == frame.cursor else { return false }
+            guard channel.enqueue(.pane(frame)) else {
+                unsubscribe(frame.cursor.pane)
+                return false
+            }
+            return true
+        }
         guard subscribed, frame.cursor == cursor, let connection else { return false }
         return connection.enqueue(frame)
     }
 
     func flushReady() async throws {
+        if let channel {
+            guard await channel.flush(), self.channel === channel else { throw RemoteSurface.Failure.disconnected }
+            return
+        }
         guard let connection else { throw RemoteSurface.Failure.disconnected }
         try await connection.flush()
     }
@@ -129,6 +248,8 @@ final class DaemonClient {
         subscribed = false
         channel?.disconnect()
         channel = nil
+        welcome = nil
+        for pane in inboxes.keys { unsubscribe(pane) }
         let old = replica
         replica = nil
         old?.disconnect()

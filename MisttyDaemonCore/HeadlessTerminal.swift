@@ -8,6 +8,7 @@ enum TerminalEffect: Sendable {
     case pwd(String)
     case notification(String, String)
     case progress(TerminalProgress?)
+    case geometry(GridSize)
 
     var kind: Kind {
         switch self {
@@ -16,10 +17,11 @@ enum TerminalEffect: Sendable {
         case .pwd: .pwd
         case .notification: .notification
         case .progress: .progress
+        case .geometry: .geometry
         }
     }
 
-    enum Kind { case bell, title, pwd, notification, progress }
+    enum Kind { case bell, title, pwd, notification, progress, geometry }
 }
 
 private extension GhosttyString {
@@ -146,6 +148,25 @@ public final class HeadlessTerminal {
                 offset += stop.consumed
             }
         }
+    }
+
+    func configure(_ policy: TerminalPolicy) throws {
+        var bytes = policy.scrollbackBytes
+        try Self.check(ghostty_terminal_set(terminal, GHOSTTY_TERMINAL_OPT_SCROLLBACK_MAX_BYTES, &bytes))
+        if var lines = policy.scrollbackLines {
+            try Self.check(ghostty_terminal_set(terminal, GHOSTTY_TERMINAL_OPT_SCROLLBACK_MAX_LINES, &lines))
+        } else {
+            try Self.check(ghostty_terminal_set(terminal, GHOSTTY_TERMINAL_OPT_SCROLLBACK_MAX_LINES, nil))
+        }
+        var style = switch policy.cursorStyle {
+        case "bar": GHOSTTY_TERMINAL_CURSOR_STYLE_BAR
+        case "underline": GHOSTTY_TERMINAL_CURSOR_STYLE_UNDERLINE
+        case "block_hollow": GHOSTTY_TERMINAL_CURSOR_STYLE_BLOCK_HOLLOW
+        default: GHOSTTY_TERMINAL_CURSOR_STYLE_BLOCK
+        }
+        var blink = policy.blink
+        try Self.check(ghostty_terminal_set(terminal, GHOSTTY_TERMINAL_OPT_DEFAULT_CURSOR_STYLE, &style))
+        try Self.check(ghostty_terminal_set(terminal, GHOSTTY_TERMINAL_OPT_DEFAULT_CURSOR_BLINK, &blink))
     }
 
     public func resize(_ size: GridSize) throws {

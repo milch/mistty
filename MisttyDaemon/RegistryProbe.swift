@@ -63,8 +63,8 @@ struct RegistryProbe {
         try registry.start(pane, settings: settings)
         guard let worker = registry.worker(pane) else { throw WorkspaceError.notFound }
         try until { try worker.text().contains(cwd.path) }
-        let cut = try worker.subscribe(generation: UUID())
-        _ = try worker.subscribe(generation: UUID())
+        let cut = try worker.snapshot()
+        _ = try worker.snapshot()
         try worker.write(Data("printf 'still%s\\n' ALIVE\n".utf8))
         try until { try worker.text().contains("stillALIVE") }
         let text = try worker.text()
@@ -191,7 +191,7 @@ struct RegistryProbe {
         checks["wait"] = try popupWorker.text().contains("Press any key to close")
         let resized = GridSize(columns: 91, rows: 25, pixelWidth: 0, pixelHeight: 0)
         try popupWorker.resize(resized)
-        checks["waitResize"] = try popupWorker.subscribe(generation: UUID()).size == resized
+        checks["waitResize"] = try popupWorker.snapshot().size == resized
         try popupWorker.write(Data("x".utf8))
         try await until { await service.state.activeSession?.popups.isEmpty == true }
         checks["dismiss"] = await service.worker(visible.pane.identity) == nil
@@ -222,7 +222,7 @@ struct RegistryProbe {
         else { throw WorkspaceError.notFound }
         checks["reopened"] = replacement.id == original.id && replacement != original && worker !== new
 
-        checks["reopenedShell"] = try new.subscribe(generation: UUID()).cursor.pane == replacement
+        checks["reopenedShell"] = try new.snapshot().cursor.pane == replacement
         let tab = try await send(.createTab(session: reopened.sessions[0].id, exec: "/usr/bin/true"))
         try await until { await service.state.panes.count == reopened.panes.count }
         checks["command"] = tab.panes.count == reopened.panes.count + 1

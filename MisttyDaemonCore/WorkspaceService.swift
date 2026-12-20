@@ -10,17 +10,19 @@ package actor WorkspaceService {
     private var metadataTask: Task<Void, Never>?
     let handshake: Handshake
     package nonisolated let clipboard: ClipboardBroker
+    var panes: PaneMultiplexer?
     var terminalFocus: (pane: PaneIdentity, attachment: UUID)?
     lazy var agents = AgentMonitor(model: model, handshake: handshake) { [weak self] launch in
         Task { await self?.agentExited(launch) }
     }
-    private var notificationsEnabled: Bool
+    private var config: DaemonConfig
 
     package nonisolated let epoch: UUID
     let launcher: JobLauncher
     let bundleURL: URL
-    private(set) var popups: [PopupDefinition]
-    private lazy var registry = PaneRegistry(epoch: epoch, handshake: handshake, clipboard: clipboard) { [weak self] pane, event in
+    var popups: [PopupDefinition] { config.popups }
+    private lazy var registry = PaneRegistry(epoch: epoch, handshake: handshake, clipboard: clipboard,
+                                             policy: config.terminal) { [weak self] pane, event in
         Task { await self?.handle(pane, event) }
     }
 
@@ -31,7 +33,7 @@ package actor WorkspaceService {
         epoch = handshake.epoch
         self.launcher = launcher
         self.bundleURL = bundleURL
-        (popups, notificationsEnabled) = (try? PopupDefinition.load(home: launcher.home)) ?? ([], true)
+        config = (try? DaemonConfig(home: launcher.home)) ?? DaemonConfig()
     }
 
     deinit { metadataTask?.cancel() }
@@ -131,11 +133,18 @@ package actor WorkspaceService {
         for pane in panes { agents.expire(pane) }
     }
 
-    func reloadConfig() throws {
-        do { (popups, notificationsEnabled) = try PopupDefinition.load(home: launcher.home) }
+    func install(_ panes: PaneMultiplexer) {
+        guard handshake.currentAttachment == panes.attachment else { return }
+        self.panes = panes
+    }
+
+    func reloadConfig(attachment: UUID? = nil) throws {
+        if let attachment, attachment != handshake.currentAttachment { throw WorkspaceError.invalidOperation }
+        do { config = try DaemonConfig(home: launcher.home) }
         catch { throw MisttyIPC.error(.operationFailed, "Could not reload config.toml") }
         clipboard.invalidatePolicy()
-        try registry.reloadConfig()
+        registry.reloadConfig(config.terminal)
+        panes?.didReload(registry.configRevision)
     }
 
     package var workerCount: Int { registry.count }
@@ -143,7 +152,7 @@ package actor WorkspaceService {
 
     private func handle(_ pane: PaneIdentity, _ event: PaneRegistry.Event) {
         guard let worker = registry.worker(pane) else { return }
-        agents.apply(worker.takeEffects(), pane: pane, notificationsEnabled: notificationsEnabled)
+        agents.apply(worker.takeEffects(), pane: pane, notificationsEnabled: config.notifications)
         if case .effects = event { return }
         agents.remove(pane)
         if case .exited(let status, true) = event {

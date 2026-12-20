@@ -12,11 +12,14 @@ package final class PaneRegistry {
     private let handshake: Handshake?
     private let clipboard: ClipboardBroker?
     private let notify: @Sendable (PaneIdentity, Event) -> Void
-    private var configRevision: UInt64 = 0
+    private(set) var configRevision: UInt64 = 0
+    private var policy: TerminalPolicy
     private var workers: [PaneIdentity: PaneWorker] = [:]
 
     package init(epoch: UUID, handshake: Handshake? = nil, clipboard: ClipboardBroker? = nil,
+                 policy: TerminalPolicy = TerminalPolicy(),
                  notify: @escaping @Sendable (PaneIdentity, Event) -> Void) {
+        self.policy = policy
         self.epoch = epoch
         self.handshake = handshake
         self.clipboard = clipboard
@@ -27,9 +30,10 @@ package final class PaneRegistry {
 
     package func worker(_ pane: PaneIdentity) -> PaneWorker? { workers[pane] }
 
-    func reloadConfig() throws {
+    func reloadConfig(_ policy: TerminalPolicy) {
+        self.policy = policy
         configRevision += 1
-        for worker in workers.values { worker.reload(configRevision) }
+        for worker in workers.values { worker.reload(configRevision, policy: policy) }
     }
 
     package func start(_ pane: PaneIdentity, settings: LaunchSettings) throws {
@@ -41,7 +45,7 @@ package final class PaneRegistry {
                                     epoch: epoch, identity: pane,
                                     handshake: handshake, clipboard: clipboard,
                                     initialBytes: settings.initialBytes, configRevision: configRevision,
-                                    onEffects: { [notify] in notify(pane, .effects) },
+                                    policy: policy, onEffects: { [notify] in notify(pane, .effects) },
                                     onDismiss: wait ? dismiss : nil) {
             [notify] status in notify(pane, .exited(status: status, wait: wait))
         }

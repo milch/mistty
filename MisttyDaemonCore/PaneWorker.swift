@@ -25,6 +25,7 @@ public final class PaneWorker: @unchecked Sendable {
     private var failedWrite: POSIXError?
     private let onWriterFailure: @Sendable (POSIXError) -> Void
     private var finished = false
+    private var closed = false
     private var onDismiss: (@Sendable () -> Void)?
     private var latestTitle: String?
     public let epoch: UUID
@@ -43,6 +44,7 @@ public final class PaneWorker: @unchecked Sendable {
                 epoch: UUID = UUID(), identity: PaneIdentity = PaneIdentity(id: 1, instance: UUID()),
                 handshake: Handshake? = nil, clipboard: ClipboardBroker? = nil,
                 initialBytes: Data = Data(), configRevision: UInt64 = 0,
+                policy: TerminalPolicy? = nil,
                 onEffects: @escaping @Sendable () -> Void = {},
                 onDismiss: (@Sendable () -> Void)? = nil,
                 onWriterFailure: @escaping @Sendable (POSIXError) -> Void = { _ in },
@@ -54,6 +56,7 @@ public final class PaneWorker: @unchecked Sendable {
         self.epoch = epoch
         self.identity = identity
         terminal = try HeadlessTerminal(size: size)
+        if let policy { try terminal.configure(policy) }
         job = try PTYJob.spawn(argv: argv, cwd: cwd, env: env, size: size)
         self.size = size
         self.onDismiss = onDismiss
@@ -102,8 +105,13 @@ public final class PaneWorker: @unchecked Sendable {
         }
     }
 
-    func reload(_ revision: UInt64) {
-        queue.async { [self] in try? applyEvent(.policy(revision: revision)) }
+    func reload(_ revision: UInt64, policy: TerminalPolicy) {
+        queue.async { [self] in
+            do {
+                try terminal.configure(policy)
+                try applyEvent(.policy(revision: revision))
+            } catch { subscription?.stop(.terminalFailure) }
+        }
     }
 
     package func focus(_ focused: Bool, attachment: UUID) {
@@ -159,21 +167,37 @@ public final class PaneWorker: @unchecked Sendable {
         }
     }
 
-    public func subscribe(generation: UUID) throws -> SnapshotCut {
-        try subscribe(generation: generation, to: PaneSubscription())
+    private func snapshot(generation: UUID) throws -> SnapshotCut {
+        if let failedWrite { throw failedWrite }
+        let cursor = PaneCursor(epoch: epoch, pane: identity, generation: generation, sequence: sequence)
+        return try SnapshotCut(cursor: cursor, size: size, configRevision: configRevision,
+                               bytes: terminal.snapshot())
+    }
+
+    package func snapshot() throws -> SnapshotCut { try queue.sync { try snapshot(generation: UUID()) } }
+
+    private func install(generation: UUID, stream: PaneSubscription) throws -> SnapshotCut {
+        let cut = try snapshot(generation: generation)
+        try stream.start(cut)
+        subscription?.stop()
+        subscription = stream
+        return cut
     }
 
     public func subscribe(generation: UUID, to stream: PaneSubscription) throws -> SnapshotCut {
-        try queue.sync {
-            if let failedWrite { throw failedWrite }
-            subscription?.stop()
-            subscription = nil
-            let cursor = PaneCursor(epoch: epoch, pane: identity, generation: generation, sequence: sequence)
-            let cut = try SnapshotCut(cursor: cursor, size: size, configRevision: configRevision,
-                                      bytes: terminal.snapshot())
-            try stream.start(cut)
-            subscription = stream
-            return cut
+        try queue.sync { try install(generation: generation, stream: stream) }
+    }
+
+    func subscribe(generation: UUID, to stream: PaneSubscription, attachment: UUID,
+                   acquire: @escaping @Sendable () -> Bool) async throws -> PaneCursor? {
+        try await withCheckedThrowingContinuation { continuation in
+            queue.async { [self] in
+                continuation.resume(with: Result {
+                    guard handshake?.currentAttachment == attachment, !closed else { throw CancellationError() }
+                    guard acquire() else { return nil }
+                    return try install(generation: generation, stream: stream).cursor
+                })
+            }
         }
     }
 
@@ -184,15 +208,23 @@ public final class PaneWorker: @unchecked Sendable {
         }
     }
 
-    package func receive(_ frame: PaneFrame, from stream: PaneSubscription, attachment: UUID) throws {
+    package func receive(_ frame: PaneFrame, from stream: PaneSubscription, attachment: UUID,
+                         budget: ConnectionBudget? = nil) throws {
         let cost = frame.bytes.count + 512
+        guard budget?.reserve(cost) != false else { throw POSIXError(.ENOBUFS) }
         guard incoming.withLock({ budget in
             guard cost <= budget else { return false }
             budget -= cost
             return true
-        }) else { throw POSIXError(.ENOBUFS) }
+        }) else {
+            budget?.release(cost)
+            throw POSIXError(.ENOBUFS)
+        }
         queue.async { [self] in
-            defer { incoming.withLock { $0 += cost } }
+            defer {
+                budget?.release(cost)
+                incoming.withLock { $0 += cost }
+            }
             guard handshake == nil || handshake?.currentAttachment == attachment,
                   subscription === stream, stream.accepts(frame, attachment: attachment) else { return }
             do {
@@ -235,6 +267,12 @@ public final class PaneWorker: @unchecked Sendable {
             let notify = pending.isEmpty
             for effect in batch {
                 if case .title(let title) = effect { latestTitle = title }
+                if effect.kind != .notification,
+                   let previous = pending.lastIndex(where: {
+                       $0.effect.kind == effect.kind || (effect.kind == .title && $0.effect.kind == .notification)
+                   }), pending[previous].effect.kind == effect.kind {
+                    pending.remove(at: previous)
+                }
                 if pending.count >= 64 {
                     var seen = Set<TerminalEffect.Kind>()
                     pending = pending.reversed().filter { seen.insert($0.effect.kind).inserted }.reversed()
@@ -243,7 +281,10 @@ public final class PaneWorker: @unchecked Sendable {
             }
             return notify
         }
-        if notify { notifications.async(execute: onEffects) }
+        if notify {
+            let urgent = batch.contains { $0.kind == .notification || $0.kind == .bell }
+            notifications.asyncAfter(deadline: .now() + .milliseconds(urgent ? 0 : 8), execute: onEffects)
+        }
     }
 
     private func applyEvent(_ event: PaneEvent) throws {
@@ -271,6 +312,7 @@ public final class PaneWorker: @unchecked Sendable {
                 throw error
             }
             size = grid
+            publish([.geometry(grid)], attachment: handshake?.currentAttachment)
         case .policy(let revision):
             configRevision = revision
         }
@@ -282,6 +324,7 @@ public final class PaneWorker: @unchecked Sendable {
     public func close() {
         clipboard?.bind(identity, session: nil)
         queue.sync {
+            closed = true
             onDismiss = nil
             finish(terminate: true)
             subscription?.stop()

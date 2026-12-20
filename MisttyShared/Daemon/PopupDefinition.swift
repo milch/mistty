@@ -92,14 +92,29 @@ extension PopupDefinition {
   }
 }
 
-extension PopupDefinition {
-  package static func load(home: URL) throws -> (popups: [PopupDefinition], notifications: Bool) {
-    let url = home.appendingPathComponent(".config/mistty/config.toml")
-    guard let contents = try? String(contentsOf: url, encoding: .utf8) else { return ([], true) }
-    let table = try TOMLTable(string: contents)
-    return (parse(table), table["notifications"]?.table?["enabled"]?.bool ?? true)
-  }
+package struct DaemonConfig: Sendable {
+  package var popups: [PopupDefinition] = []
+  package var notifications = true
+  package var terminal = TerminalPolicy()
 
+  package init() {}
+
+  package init(home: URL) throws {
+    let directory = home.appendingPathComponent(".config/mistty")
+    func read(_ name: String) throws -> String? {
+      do { return try String(contentsOf: directory.appendingPathComponent(name), encoding: .utf8) }
+      catch CocoaError.fileReadNoSuchFile { return nil }
+    }
+    let table = try read("config.toml").map { try TOMLTable(string: $0) }
+    terminal = try LaunchConfig(ghostty: read("ghostty.conf"), table: table).terminal
+    if let table {
+      popups = PopupDefinition.parse(table)
+      notifications = table["notifications"]?.table?["enabled"]?.bool ?? true
+    }
+  }
+}
+
+extension PopupDefinition {
   package static func parse(_ table: TOMLTable) -> [PopupDefinition] {
     guard let popupArray = table["popup"]?.array else { return [] }
     return popupArray.compactMap { entry -> PopupDefinition? in

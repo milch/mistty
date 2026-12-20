@@ -61,6 +61,12 @@ public final class ClipboardBroker: Sendable {
         }
     }
 
+    func hide(_ pane: PaneIdentity, attachment: UUID) {
+        state.withLock {
+            if $0.attachment == attachment { $0.invalidate(pane) }
+        }
+    }
+
     func invalidatePolicy() { state.withLock { $0.invalidate() } }
 
     package func bind(_ pane: PaneIdentity, session: Int?) {

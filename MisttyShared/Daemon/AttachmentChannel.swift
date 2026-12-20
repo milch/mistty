@@ -9,6 +9,10 @@ package protocol AttachmentControl: Codable, Sendable {
 package enum GUIControl: AttachmentControl {
     package static let maxSize = 1024 * 1024
 
+    case subscribe(PaneIdentity, generation: UUID)
+    case unsubscribe(PaneIdentity, generation: UUID)
+    case viewport(UUID, PaneCursor, String?)
+    case reload
     case command(WorkspaceRequest)
     case resync
     case clipboard(ClipboardReply)
@@ -18,6 +22,9 @@ package enum GUIControl: AttachmentControl {
 package enum DaemonControl: AttachmentControl {
     package static let maxSize = Int(MisttyIPC.maxMessageSize)
 
+    case viewport(UUID, PaneCursor)
+    case reloaded(UInt64)
+    case reloadFailed
     case snapshot(WorkspaceChange)
     case change(WorkspaceChange)
     case rejected(UUID, WorkspaceError)
@@ -89,6 +96,14 @@ package final class AttachmentChannel<Outbound: AttachmentControl, Inbound: Atta
                 completion?(sent)
             }
             return true
+        }
+    }
+
+    package func flush() async -> Bool {
+        await withCheckedContinuation { continuation in
+            writer.async { [self] in
+                continuation.resume(returning: state.withLock { !$0.closed })
+            }
         }
     }
 
