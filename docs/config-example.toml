@@ -148,6 +148,10 @@ title_bar_style = "hidden_with_lights"
 # Border thickness in points. Default 1.
 # pane_border_width = 1
 
+# Set show to false to hide the bottom toolbar.
+[ui.toolbar]
+show = true
+
 # ─── Ghostty passthrough ─────────────────────────────────────────────────────
 # Any ghostty config key placed under [ghostty] is forwarded verbatim to
 # libghostty. Keys use ghostty's kebab-case names exactly as they appear in

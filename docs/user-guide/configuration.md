@@ -98,6 +98,15 @@ Window chrome and pane appearance.
 
 The tab bar can also be toggled per-window with `Cmd+Shift+B`, independent of `tab_bar_mode`.
 
+## `[ui.toolbar]`
+
+Set `show = false` to hide the bottom toolbar. The default is `true`. Sidebar Attention and the `Cmd+Shift+J` switcher remain available either way.
+
+```toml
+[ui.toolbar]
+show = false
+```
+
 ## `[shortcuts]`
 
 Rebind any global or menu-bar shortcut. The default for every action is listed in [Keyboard shortcuts](keyboard-shortcuts.md); set an action here to override it.

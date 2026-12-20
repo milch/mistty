@@ -130,10 +130,14 @@ enum TitleBarStyle: String, Sendable, Equatable, CaseIterable {
   }
 }
 
+struct ToolbarConfig: Sendable, Equatable {
+  var show = true
+}
+
 struct UIConfig: Sendable, Equatable {
   var tabBarMode: TabBarMode = .whenMultipleTabs
   var titleBarStyle: TitleBarStyle = .hiddenWithLights
-  var showAttentionToolbar = true
+  var toolbar = ToolbarConfig()
   /// Horizontal padding inside the ghostty terminal surface. `[left]` applies
   /// symmetrically; `[left, right]` splits. Maps to ghostty `window-padding-x`.
   var contentPaddingX: [Int]? = nil
@@ -390,8 +394,8 @@ struct MisttyConfig: Sendable, Equatable {
          let parsed = TitleBarStyle(rawValue: style) {
         config.ui.titleBarStyle = parsed
       }
-      if let showAttentionToolbar = uiTable["show_attention_toolbar"]?.bool {
-        config.ui.showAttentionToolbar = showAttentionToolbar
+      if let show = uiTable["toolbar"]?.table?["show"]?.bool {
+        config.ui.toolbar.show = show
       }
       config.ui.contentPaddingX = parsePadding(uiTable["content_padding_x"])
       config.ui.contentPaddingY = parsePadding(uiTable["content_padding_y"])
@@ -651,31 +655,37 @@ struct MisttyConfig: Sendable, Equatable {
       lines.append("uppercase_action = \"\(ua)\"")
     }
     if ui != UIConfig() {
-      lines.append("")
-      lines.append("[ui]")
+      var uiLines: [String] = []
       if ui.tabBarMode != UIConfig().tabBarMode {
-        lines.append("tab_bar_mode = \"\(ui.tabBarMode.rawValue)\"")
+        uiLines.append("tab_bar_mode = \"\(ui.tabBarMode.rawValue)\"")
       }
       if ui.titleBarStyle != UIConfig().titleBarStyle {
-        lines.append("title_bar_style = \"\(ui.titleBarStyle.rawValue)\"")
-      }
-      if ui.showAttentionToolbar != UIConfig().showAttentionToolbar {
-        lines.append("show_attention_toolbar = \(ui.showAttentionToolbar)")
+        uiLines.append("title_bar_style = \"\(ui.titleBarStyle.rawValue)\"")
       }
       if let xs = ui.contentPaddingX {
-        lines.append("content_padding_x = \(formatPadding(xs))")
+        uiLines.append("content_padding_x = \(formatPadding(xs))")
       }
       if let ys = ui.contentPaddingY {
-        lines.append("content_padding_y = \(formatPadding(ys))")
+        uiLines.append("content_padding_y = \(formatPadding(ys))")
       }
       if let balance = ui.contentPaddingBalance {
-        lines.append("content_padding_balance = \(balance)")
+        uiLines.append("content_padding_balance = \(balance)")
       }
       if let hex = ui.paneBorderColorHex {
-        lines.append("pane_border_color = \"\(hex)\"")
+        uiLines.append("pane_border_color = \"\(hex)\"")
       }
       if ui.paneBorderWidth != UIConfig().paneBorderWidth {
-        lines.append("pane_border_width = \(ui.paneBorderWidth)")
+        uiLines.append("pane_border_width = \(ui.paneBorderWidth)")
+      }
+      if !uiLines.isEmpty {
+        lines.append("")
+        lines.append("[ui]")
+        lines.append(contentsOf: uiLines)
+      }
+      if ui.toolbar != ToolbarConfig() {
+        lines.append("")
+        lines.append("[ui.toolbar]")
+        lines.append("show = \(ui.toolbar.show)")
       }
     }
     // Re-emits an explicit `enabled = true` (not only `false`) so the user's

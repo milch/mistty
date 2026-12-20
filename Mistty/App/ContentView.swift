@@ -252,7 +252,7 @@ struct ContentView: View {
   private var contentWithOverlays: some View {
     VStack(spacing: 0) {
       mainContent
-      let enabled = configStore.config.ui.showAttentionToolbar
+      let enabled = configStore.config.ui.toolbar.show
       let counts = enabled ? windowsStore.attentionCounts : AttentionCounts()
       if AttentionToolbar.visible(enabled: enabled, tracked: counts.tracked, pending: counts.pending) {
         AttentionToolbar(counts: counts, shortcuts: configStore.config.shortcuts) { command in

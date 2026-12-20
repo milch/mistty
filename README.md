@@ -64,11 +64,11 @@ A pane can show an agent's status alongside an unread terminal notification. Vie
 
 The bottom toolbar shows nonzero agent counts across all windows and a bell count for notification rows. It hides shortcut hints first and then count labels as the window narrows. Switch opens the session picker. Review follows the same behavior as `Cmd+Shift+J` and is disabled when Attention is empty.
 
-Add or update these entries in `~/.config/mistty/config.toml`. The values shown are the defaults. Set `show_attention_toolbar = false` to hide the toolbar control while keeping sidebar, picker, and keyboard navigation.
+Add or update these entries in `~/.config/mistty/config.toml`. The values shown are the defaults. Set `show = false` under `[ui.toolbar]` to hide the bottom toolbar. The sidebar and keyboard shortcuts stay available.
 
 ```toml
-[ui]
-show_attention_toolbar = true
+[ui.toolbar]
+show = true
 
 [shortcuts]
 next_attention = "cmd+shift+j"
