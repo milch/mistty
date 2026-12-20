@@ -1,0 +1,90 @@
+import Foundation
+import MisttyShared
+
+package final class PaneRegistry {
+    package enum Event: Sendable {
+        case exited(status: Int32, wait: Bool)
+        case dismissed
+    }
+
+    private let epoch: UUID
+    private let notify: @Sendable (PaneIdentity, Event) -> Void
+    private var workers: [PaneIdentity: PaneWorker] = [:]
+
+    package init(epoch: UUID, notify: @escaping @Sendable (PaneIdentity, Event) -> Void) {
+        self.epoch = epoch
+        self.notify = notify
+    }
+
+    var count: Int { workers.count }
+
+    package func worker(_ pane: PaneIdentity) -> PaneWorker? { workers[pane] }
+
+    package func start(_ pane: PaneIdentity, settings: LaunchSettings) throws {
+        guard workers[pane] == nil else { throw WorkspaceError.invalidOperation }
+        let wait = settings.waitAfterCommand
+        let dismiss: @Sendable () -> Void = { [notify] in notify(pane, .dismissed) }
+        let worker = try PaneWorker(argv: settings.argv, cwd: settings.cwd,
+                                    env: settings.environment, size: settings.size,
+                                    epoch: epoch, identity: pane, onDismiss: wait ? dismiss : nil) {
+            [notify] status in notify(pane, .exited(status: status, wait: wait))
+        }
+        do {
+            if !settings.initialBytes.isEmpty { try worker.write(settings.initialBytes) }
+            workers[pane] = worker
+        } catch {
+            worker.close()
+            throw error
+        }
+    }
+
+    package func close(_ pane: PaneIdentity) {
+        workers.removeValue(forKey: pane)?.close()
+    }
+
+    func reconcile(from old: WorkspaceState, to next: WorkspaceState,
+                   command: WorkspaceCommand, bundleURL: URL, launcher: JobLauncher) throws {
+        let existing = Set(old.panes.map(\.identity))
+        let removed = existing.subtracting(next.panes.map(\.identity))
+        var started: [PaneIdentity] = []
+        do {
+            for session in next.sessions {
+                for pane in session.tabs.flatMap(\.panes) where !existing.contains(pane.identity) {
+                    let (exec, mode) = command.launch(in: session)
+                    let request = LaunchRequest(pane: pane.identity, directory: pane.currentWorkingDirectory ?? pane.directory,
+                                                command: exec, mode: mode, bundleURL: bundleURL, lastSize: pane.size)
+                    try start(pane.identity, settings: launcher.prepare(request))
+                    started.append(pane.identity)
+                }
+                for popup in session.popups where !existing.contains(popup.pane.identity) {
+                    let pane = popup.pane
+                    let request = LaunchRequest(pane: pane.identity, directory: pane.directory,
+                                                command: popup.definition.launchCommand,
+                                                waitAfterCommand: !popup.definition.closeOnExit,
+                                                bundleURL: bundleURL, lastSize: pane.size)
+                    try start(pane.identity, settings: launcher.prepare(request))
+                    started.append(pane.identity)
+                }
+            }
+        } catch {
+            started.forEach(close)
+            throw error
+        }
+        removed.forEach(close)
+    }
+}
+
+private extension WorkspaceCommand {
+    func launch(in session: WorkspaceSession) -> (String?, LaunchRequest.InputMode) {
+        switch self {
+        case let .createSession(_, _, _, _, exec, ssh):
+            return (exec ?? ssh, ssh != nil && (exec == nil || exec == ssh) ? .exec : .command)
+        case let .createTab(_, _, exec):
+            return (exec, exec != nil && exec == session.sshCommand ? .exec : .command)
+        case .split(_, _, true):
+            return (session.sshCommand, .exec)
+        default:
+            return (nil, .command)
+        }
+    }
+}

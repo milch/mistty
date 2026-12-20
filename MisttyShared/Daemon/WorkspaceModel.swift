@@ -4,11 +4,13 @@ package enum WorkspacePaneUpdate: Sendable {
     case title(String?)
     case directory(URL?)
     case geometry(GridSize)
+    case exited(Int32)
 
     fileprivate func apply(to pane: inout WorkspacePane) throws {
         switch self {
         case let .title(title): pane.processTitle = title
         case let .directory(directory): pane.currentWorkingDirectory = directory
+        case let .exited(status): pane.exitStatus = status
         case let .geometry(size):
             guard size.columns > 0, size.rows > 0 else { throw WorkspaceError.invalidOperation }
             pane.size = size
@@ -56,8 +58,11 @@ package final class WorkspaceModel {
     }
 
     @discardableResult
-    package func generated(_ command: WorkspaceCommand) throws -> WorkspaceChange {
-        try commit(command, id: nil, prepare: { _, _ in })
+    package func generated(
+        _ command: WorkspaceCommand,
+        prepare: (WorkspaceState, WorkspaceState) throws -> Void = { _, _ in }
+    ) throws -> WorkspaceChange {
+        try commit(command, id: nil, prepare: prepare)
     }
 
     private func commit(
@@ -283,6 +288,7 @@ private struct WorkspaceDraft {
             self[i].layout.resizeSplit(between: a.id, and: b.id, delta: delta)
         case let .standardLayout(id, layout):
             let i = try tab(id)
+            guard self[i].panes.count >= 2 else { return }
             self[i].zoomedPaneID = nil
             self[i].layout = SplitTree(root: SplitTree.apply(layout, to: self[i].layout.leafIDs))
             self[i].sortPanes()
@@ -399,6 +405,7 @@ private struct WorkspaceDraft {
                     var pane = window.sessions[s].tabs[t].panes[p]
                     pane.identity = PaneIdentity(id: pane.id)
                     pane.processTitle = nil
+                    pane.exitStatus = nil
                     window.sessions[s].tabs[t].panes[p] = pane
                 }
             }

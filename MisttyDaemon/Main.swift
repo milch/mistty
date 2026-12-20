@@ -5,7 +5,7 @@ import MisttyDaemonCore
 
 @main
 enum MisttyDaemon {
-    static func main() {
+    static func main() async {
         #if DEBUG
         let args = CommandLine.arguments
         if args.count >= 5, args[1] == "--proof-root", args[3] == "--" {
@@ -37,7 +37,7 @@ enum MisttyDaemon {
             } catch { exit(EX_UNAVAILABLE) }
         }
         if CommandLine.arguments.dropFirst() == ["--probe"] {
-            do { try Probe.run() } catch { exit(EX_DATAERR) }
+            do { try await Probe.run() } catch { exit(EX_DATAERR) }
             return
         }
         if CommandLine.arguments.dropFirst() == ["--check-vt"] {

@@ -1,0 +1,198 @@
+#if DEBUG
+import Foundation
+import MisttyShared
+import MisttyDaemonCore
+import os
+
+struct RegistryProbe {
+    let root: URL
+    private var bundle: URL { root.appendingPathComponent("Fixture.app") }
+
+    private func launcher(login: Bool = false, agent: String? = nil) -> JobLauncher {
+        JobLauncher(paths: DaemonPaths(fixtureRoot: root.path, dev: true), home: root,
+                    name: "fixture", shell: login ? "/bin/zsh" : "/bin/sh", temp: root.path,
+                    session: ["PROJECT_SENTINEL": "ignored", "PATH": "/project/bin",
+                              "MISTTY_PANE_ID": "99", "MISTTY_BIN_DIR": "/project/bin",
+                              "MISTTY_SOCKET": "/project/stale", "SSH_AUTH_SOCK": agent ?? root.path,
+                              "LANG": "fr_FR.UTF-8", "HOME": "/project", "SHELL": "/bin/false"],
+                    useLogin: login)
+    }
+
+    private struct Report: Encodable {
+        let initialInputCount: Int
+        let initialCells: [Int]
+        let env: [String: String]
+        let pane: PaneIdentity
+        let exitsAfterDoubleClose: Int
+        let root: String
+        let command: [String]
+        let loginEnvironment: [String: String]
+        let freshEnvironment: [String: String]
+        let sshExec: Bool
+        let cwd: Bool
+        let usedLastSize: Bool
+        let directArgs: [String]
+    }
+
+    func launch() throws -> Data {
+        let pane = PaneIdentity(id: 42)
+        let exits = OSAllocatedUnfairLock(initialState: 0)
+        let registry = PaneRegistry(epoch: UUID()) { _, event in
+            if case .exited = event { exits.withLock { $0 += 1 } }
+        }
+        func until(_ ready: () throws -> Bool) throws {
+            let end = ContinuousClock.now + .seconds(2)
+            while try !ready() {
+                guard ContinuousClock.now < end else { throw POSIXError(.ETIMEDOUT) }
+                usleep(5000)
+            }
+        }
+        let cwd = root.appendingPathComponent("work")
+        try FileManager.default.createDirectory(at: cwd, withIntermediateDirectories: false)
+        let settings = try launcher().prepare(LaunchRequest(
+            pane: pane, directory: cwd, command: #"printf 'once%s\n' OK; pwd"#, mode: .shell, bundleURL: bundle))
+        try registry.start(pane, settings: settings)
+        guard let worker = registry.worker(pane) else { throw WorkspaceError.notFound }
+        try until { try worker.text().contains(cwd.path) }
+        let cut = try worker.subscribe(generation: UUID())
+        _ = try worker.subscribe(generation: UUID())
+        try worker.write(Data("printf 'still%s\\n' ALIVE\n".utf8))
+        try until { try worker.text().contains("stillALIVE") }
+        let text = try worker.text()
+        registry.close(pane)
+        registry.close(pane)
+        try until { exits.withLock { $0 > 0 } }
+
+        let files = FileManager.default
+        let resources = bundle.appendingPathComponent("Contents/Resources")
+        let config = root.appendingPathComponent(".config/mistty")
+        for path in ["terminfo/78", "ghostty/shell-integration/zsh", "shims/claude", "shims/codex"] {
+            try files.createDirectory(at: resources.appendingPathComponent(path), withIntermediateDirectories: true)
+        }
+        try files.createDirectory(at: config, withIntermediateDirectories: true)
+        try Data().write(to: root.appendingPathComponent(".hushlogin"))
+        try Data().write(to: resources.appendingPathComponent("terminfo/78/xterm-ghostty"))
+        try Data("env = OVERRIDE=conf\n".utf8).write(to: config.appendingPathComponent("ghostty.conf"))
+        let toml = """
+        [integrations]
+        claude = false
+        [ghostty]
+        env = ["OVERRIDE=toml", "MISTTY_PANE_ID=stale"]
+        shell-integration-features = "no-title,sudo"
+        """
+        try Data(toml.utf8).write(to: config.appendingPathComponent("config.toml"))
+        let size = GridSize(columns: 110, rows: 27, pixelWidth: 900, pixelHeight: 550)
+        let request = LaunchRequest(pane: pane, directory: cwd, command: "ssh fixture", mode: .exec,
+                                    bundleURL: bundle, lastSize: size)
+        let paths = DaemonPaths(fixtureRoot: root.path)
+        let owner = try SocketOwner.acquire(paths: paths)
+        let listener = try owner.listen(gui: false)
+        defer { withExtendedLifetime(listener) {} }
+        let production = launcher(login: true, agent: paths.cli)
+        let login = try production.prepare(request)
+        try files.removeItem(at: config.appendingPathComponent("config.toml"))
+        try files.removeItem(at: resources.appendingPathComponent("shims"))
+        try Data("env = OVERRIDE=conf\ncommand = direct:/bin/echo $HOME\n".utf8)
+            .write(to: config.appendingPathComponent("ghostty.conf"))
+        let refreshed = try production.prepare(request)
+        return try JSONEncoder().encode(Report(
+            initialInputCount: text.components(separatedBy: "onceOK").count - 1,
+            initialCells: [Int(cut.size.columns), Int(cut.size.rows)],
+            env: settings.environment, pane: pane, exitsAfterDoubleClose: exits.withLock { $0 },
+            root: root.path, command: login.argv, loginEnvironment: login.environment,
+            freshEnvironment: refreshed.environment, sshExec: login.initialBytes == Data("exec ssh fixture\n".utf8),
+            cwd: text.contains(cwd.path), usedLastSize: login.size == size, directArgs: refreshed.argv))
+    }
+
+    func workspace() async throws -> Data {
+        let handshake = Handshake()
+        let service = WorkspaceService(handshake: handshake, launcher: launcher(), bundleURL: bundle)
+        var checks: [String: Bool] = [:]
+        @discardableResult
+        func send(_ command: WorkspaceCommand) async throws -> WorkspaceState {
+            try await service.execute(WorkspaceRequest(id: UUID(), baseRevision: service.revision,
+                                                       command: command)).state
+        }
+        func until(_ ready: () async throws -> Bool) async throws {
+            let end = ContinuousClock.now + .seconds(2)
+            while try await !ready() {
+                guard ContinuousClock.now < end else { throw POSIXError(.ETIMEDOUT) }
+                try await Task.sleep(for: .milliseconds(5))
+            }
+        }
+
+        try await send(.createWindow())
+        let second = root.appendingPathComponent("second")
+        let create = WorkspaceCommand.createSession(window: 1, name: "second", directory: second)
+        do {
+            try await send(create)
+        } catch let error as POSIXError where error.code == .ENOENT {
+            checks["failure"] = await service.revision == 1
+        }
+        let created = try await send(.createSession(window: 1, name: "one", directory: root,
+                                                    exec: "/bin/sleep 10"))
+        guard let original = created.activePane?.identity, let worker = await service.worker(original)
+        else { throw WorkspaceError.notFound }
+        let stream = PaneSubscription()
+        let cut = try worker.subscribe(generation: UUID(), to: stream)
+        checks["epoch"] = cut.cursor.epoch == handshake.epoch && cut.cursor.pane == original
+        worker.unsubscribe(stream)
+        checks["detached"] = await service.worker(original) === worker && kill(worker.pid, 0) == 0
+
+        let popup = PopupDefinition(name: "wait", command: "printf 'one'; printf 'two'; exit 17",
+                                    closeOnExit: false)
+        let opened = try await send(.openPopup(session: 1, definition: popup))
+        guard let visible = opened.activeSession?.activePopup, let popupWorker = await service.worker(visible.pane.identity)
+        else { throw WorkspaceError.notFound }
+        try await until { await service.state.activeSession?.activePopup?.pane.exitStatus == 17 }
+        checks["shellWrap"] = try popupWorker.text().contains("onetwo")
+        checks["wait"] = try popupWorker.text().contains("Press any key to close")
+        let resized = GridSize(columns: 91, rows: 25, pixelWidth: 0, pixelHeight: 0)
+        try popupWorker.resize(resized)
+        checks["waitResize"] = try popupWorker.subscribe(generation: UUID()).size == resized
+        try popupWorker.write(Data("x".utf8))
+        try await until { await service.state.activeSession?.popups.isEmpty == true }
+        checks["dismiss"] = await service.worker(visible.pane.identity) == nil
+
+        let running = PopupDefinition(name: "run", command: "/bin/sleep 10", shellWrap: false)
+        let launched = try await service.generated(.togglePopup(session: 1, definition: running)).state
+        guard let live = launched.activeSession?.activePopup, let job = await service.worker(live.pane.identity)
+        else { throw WorkspaceError.notFound }
+        try await send(.hidePopup(live.id))
+        checks["hidden"] = await service.worker(live.pane.identity) === job && kill(job.pid, 0) == 0
+        try FileManager.default.createDirectory(at: second, withIntermediateDirectories: false)
+        try await send(create)
+        _ = try await service.generated(.closeWindow(1))
+        checks["closed"] = await service.worker(original) == nil && worker.foregroundGroup() == -1
+            && job.foregroundGroup() == -1
+        let before = await service.revision
+        try FileManager.default.removeItem(at: second)
+        do {
+            _ = try await service.generated(.reopenWindow)
+        } catch let error as POSIXError where error.code == .ENOENT {
+            let empty = await service.state.windows.isEmpty
+            checks["released"] = await service.workerCount == 0
+            checks["rollback"] = await service.revision == before && empty
+        }
+        try FileManager.default.createDirectory(at: second, withIntermediateDirectories: false)
+        let reopened = try await send(.reopenWindow)
+        guard let replacement = reopened.activePane?.identity, let new = await service.worker(replacement)
+        else { throw WorkspaceError.notFound }
+        checks["reopened"] = replacement.id == original.id && replacement != original && worker !== new
+
+        checks["reopenedShell"] = try new.subscribe(generation: UUID()).cursor.pane == replacement
+        let tab = try await send(.createTab(session: reopened.sessions[0].id, exec: "/usr/bin/true"))
+        try await until { await service.state.panes.count == reopened.panes.count }
+        checks["command"] = tab.panes.count == reopened.panes.count + 1
+        let ssh = try await send(.createSession(window: reopened.windows[0].id, name: "ssh", directory: root,
+                                                sshCommand: "/usr/bin/true"))
+        try await until { await service.state.panes.count == reopened.panes.count }
+        checks["ssh"] = ssh.panes.count == reopened.panes.count + 1
+        try new.write(Data("exit\n".utf8))
+        try await until { await service.worker(replacement) == nil }
+        checks["normalExit"] = await service.state.panes.count == 1
+        try await send(.closeWindow(reopened.windows[0].id))
+        return try JSONEncoder().encode(checks)
+    }
+}
+#endif

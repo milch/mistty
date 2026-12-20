@@ -9,9 +9,10 @@ public final class AttachmentServer: Sendable {
     private let session: Session
     private let cli: @Sendable (Int32) -> Void
 
-    public convenience init(paths: DaemonPaths, cli: @escaping @Sendable (Int32) -> Void,
+    public convenience init(paths: DaemonPaths, handshake: Handshake = Handshake(),
+                cli: @escaping @Sendable (Int32) -> Void,
                 session: @escaping Session) throws {
-        try self.init(owner: SocketOwner.acquire(paths: paths), handshake: Handshake(), cli: cli, session: session)
+        try self.init(owner: SocketOwner.acquire(paths: paths), handshake: handshake, cli: cli, session: session)
     }
 
     private init(owner: SocketOwner, handshake: Handshake, cli: @escaping @Sendable (Int32) -> Void,

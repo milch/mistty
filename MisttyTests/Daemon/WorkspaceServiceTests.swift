@@ -172,6 +172,14 @@ final class WorkspaceServiceTests: XCTestCase {
         XCTAssertEqual(model.state.activeSession?.name, "project")
     }
 
+    func testStandardLayoutPreservesSinglePaneZoom() throws {
+        let model = try populated()
+        let pane = try XCTUnwrap(model.state.activePane?.identity)
+        try model.send(.toggleZoom(pane))
+        try model.send(.standardLayout(tab: 1, layout: .mainHorizontal))
+        XCTAssertEqual(model.state.activeTab?.zoomedPaneID, pane.id)
+    }
+
     func testLayoutNavigationRatiosSwapAndZoom() throws {
         let model = try populated()
         let left = try XCTUnwrap(model.state.activePane?.identity)

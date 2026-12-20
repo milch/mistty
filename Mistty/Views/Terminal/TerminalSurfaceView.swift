@@ -255,19 +255,8 @@ final class TerminalSurfaceView: NSView {
     // Store command string
     self.commandString = command
 
-    // For popups that should close on exit, send the command as initial_input
-    // instead of cfg.command. ghostty forces wait-after-command=true when
-    // cfg.command is set, which shows "press any key to close". Using
-    // initial_input runs the command in the shell naturally.
-    //
-    // `execInitialInput` controls whether we replace the shell with the
-    // command (`exec`, used for SSH where we want the pane to die when the
-    // connection drops) or run it as a regular shell child (state-restore,
-    // where the user expects a shell prompt when they quit nvim etc.).
-    if let input = initialInput {
-      self.initialInputString =
-        execInitialInput ? "exec \(input)\n" : "\(input)\n"
-    }
+    let mode: LaunchRequest.InputMode = execInitialInput ? .exec : .shell
+    self.initialInputString = mode.initialInput(initialInput)
 
     // Bridge an optional String to an optional C pointer that stays alive
     // for the duration of `body`. Collapses the 2^3 presence-combination
@@ -301,40 +290,12 @@ final class TerminalSurfaceView: NSView {
     // Expose this Mistty instance's CLI socket to every spawned shell so
     // `mistty-cli` from inside a pane always talks back to this app, even
     // when both dev and release builds are running concurrently.
-    var environment = [
-      (MisttyIPC.socketPathEnvVar, MisttyIPC.serverSocketPath),
-      ("MISTTY_PANE_ID", String(paneIdentity.id)),
-      ("MISTTY_PANE_INSTANCE", paneIdentity.instance.uuidString),
-    ]
+    var environment = MisttyConfig.current.integrations.environment(
+      pane: paneIdentity, socket: MisttyIPC.serverSocketPath, resources: Bundle.main.resourceURL,
+      executableDirectory: Bundle.main.executableURL?.deletingLastPathComponent().path,
+      inherited: ProcessInfo.processInfo.environment)
     if let resumeToken {
-      environment.append(("OSC7577_TOKEN", resumeToken))
-    }
-    if let resources = Bundle.main.resourceURL {
-      let inherited = ProcessInfo.processInfo.environment
-      let bin = resources.appendingPathComponent("bin")
-      environment.append(("MISTTY_BIN_DIR", bin.path))
-
-      let allShims = IntegrationConfig()
-      var replacedShims = Set(allShims.shimDirectories(in: resources))
-      if let inheritedBin = inherited["MISTTY_BIN_DIR"], inheritedBin.hasPrefix("/") {
-        let inheritedResources = URL(fileURLWithPath: inheritedBin).deletingLastPathComponent()
-        replacedShims.formUnion(allShims.shimDirectories(in: inheritedResources))
-      }
-      let enabledShims = MisttyConfig.current.integrations.shimDirectories(in: resources)
-        .filter { FileManager.default.fileExists(atPath: $0) }
-      if !enabledShims.isEmpty || inherited["MISTTY_SHIM_PATH"] != nil {
-        environment.append(("MISTTY_SHIM_PATH", enabledShims.joined(separator: ":")))
-      }
-      let inheritedPath = inherited["PATH"] ?? "/usr/bin:/bin:/usr/sbin:/sbin"
-      let inheritedDirectories = inheritedPath.components(separatedBy: ":")
-      var directories = enabledShims + inheritedDirectories.filter { !replacedShims.contains($0) }
-      if directories != inheritedDirectories {
-        if let executable = Bundle.main.executableURL?.deletingLastPathComponent().path,
-           !directories.contains(executable) {
-          directories.append(executable)
-        }
-        environment.append(("PATH", directories.joined(separator: ":")))
-      }
+      environment["OSC7577_TOKEN"] = resumeToken
     }
 
     var strings: [CChar] = []

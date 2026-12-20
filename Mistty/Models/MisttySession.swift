@@ -119,8 +119,7 @@ final class MisttySession: Identifiable {
     // multi-statement lines survive ghostty's `exec -l {cmd}` step.
     // Users running their own shell (`fish -c …`, `zsh -c …`) can opt
     // out to avoid a redundant extra shell layer.
-    pane.command = definition.shellWrap
-      ? Self.wrapPopupCommand(definition.command) : definition.command
+    pane.command = definition.launchCommand
     pane.waitAfterCommand = !definition.closeOnExit
     let popup = PopupState(id: popupIDGenerator(), definition: definition, pane: pane)
     popups.append(popup)
@@ -143,8 +142,7 @@ final class MisttySession: Identifiable {
     // multi-statement lines survive ghostty's `exec -l {cmd}` step.
     // Users running their own shell (`fish -c …`, `zsh -c …`) can opt
     // out to avoid a redundant extra shell layer.
-    pane.command = definition.shellWrap
-      ? Self.wrapPopupCommand(definition.command) : definition.command
+    pane.command = definition.launchCommand
     pane.waitAfterCommand = !definition.closeOnExit
     let popup = PopupState(id: popupIDGenerator(), definition: definition, pane: pane)
     popups.append(popup)
@@ -158,8 +156,7 @@ final class MisttySession: Identifiable {
   /// bash immediately and silently drops the rest of the pipeline.
   /// POSIX single-quote escape: `'` → `'\''`.
   static func wrapPopupCommand(_ cmd: String) -> String {
-    let escaped = cmd.replacingOccurrences(of: "'", with: "'\\''")
-    return "sh -c '\(escaped)'"
+    PopupDefinition.wrapPopupCommand(cmd)
   }
 
   /// Resolve the starting directory for a new popup pane. Falls through from

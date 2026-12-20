@@ -12,6 +12,7 @@ public final class PaneWorker: @unchecked Sendable {
     private var failedWrite: POSIXError?
     private let onWriterFailure: @Sendable (POSIXError) -> Void
     private var finished = false
+    private var onDismiss: (@Sendable () -> Void)?
     private var latestTitle: String?
     public let epoch: UUID
     public let identity: PaneIdentity
@@ -27,6 +28,7 @@ public final class PaneWorker: @unchecked Sendable {
 
     public init(argv: [String], cwd: URL, env: [String: String], size: GridSize,
                 epoch: UUID = UUID(), identity: PaneIdentity = PaneIdentity(id: 1, instance: UUID()),
+                onDismiss: (@Sendable () -> Void)? = nil,
                 onWriterFailure: @escaping @Sendable (POSIXError) -> Void = { _ in },
                 onExit: @escaping @Sendable (Int32) -> Void) throws {
         self.epoch = epoch
@@ -34,6 +36,7 @@ public final class PaneWorker: @unchecked Sendable {
         terminal = try HeadlessTerminal(size: size)
         job = try PTYJob.spawn(argv: argv, cwd: cwd, env: env, size: size)
         self.size = size
+        self.onDismiss = onDismiss
         self.onWriterFailure = onWriterFailure
         self.onExit = onExit
         process = DispatchSource.makeProcessSource(identifier: job.pid, eventMask: .exit, queue: queue)
@@ -55,6 +58,11 @@ public final class PaneWorker: @unchecked Sendable {
     }
 
     private func writeInput(_ data: Data) throws {
+        if finished, let dismiss = onDismiss, !data.isEmpty {
+            onDismiss = nil
+            notifications.async(execute: dismiss)
+            return
+        }
         if let failedWrite { throw failedWrite }
         do { try job.write(data) }
         catch {
@@ -77,7 +85,7 @@ public final class PaneWorker: @unchecked Sendable {
 
     private func sendReplies() {
         for reply in terminal.drainReplies() {
-            guard failedWrite == nil else { return }
+            guard !finished, failedWrite == nil else { return }
             do { try job.write(reply) }
             catch { recordFailure(error as? POSIXError ?? POSIXError(.EIO)) }
         }
@@ -132,14 +140,14 @@ public final class PaneWorker: @unchecked Sendable {
             terminal.feed(data)
             if let latest = terminal.drainTitles().last { latestTitle = latest }
         case .geometry(let grid):
-            guard !finished else { throw POSIXError(.EBADF) }
+            guard !finished || onDismiss != nil else { throw POSIXError(.EBADF) }
             guard grid.columns > 0, grid.rows > 0,
                   Int(grid.columns) * Int(grid.rows) <= 1_048_576,
                   grid.pixelWidth <= UInt16.max, grid.pixelHeight <= UInt16.max
             else { throw HeadlessTerminal.Failure.invalidConfiguration }
             try terminal.resize(grid)
             do {
-                try job.resize(grid)
+                if !finished { try job.resize(grid) }
             } catch {
                 defer { _ = terminal.drainReplies() }
                 try terminal.resize(size)
@@ -154,7 +162,14 @@ public final class PaneWorker: @unchecked Sendable {
         sendReplies()
     }
 
-    public func close() { queue.sync { finish(terminate: true) } }
+    public func close() {
+        queue.sync {
+            onDismiss = nil
+            finish(terminate: true)
+            subscription?.stop()
+            subscription = nil
+        }
+    }
 
     private func drain() {
         for _ in 0..<64 {
@@ -168,6 +183,9 @@ public final class PaneWorker: @unchecked Sendable {
         finished = true
         process.cancel()
         drain()
+        if !terminate, onDismiss != nil {
+            try? applyEvent(.output(Data("\r\nPress any key to close.\r\n".utf8)))
+        }
         if job.hasPendingInput { recordFailure(POSIXError(.EPIPE)) }
         job.releaseMaster { [notifications, onExit] in
             notifications.async { onExit(status) }

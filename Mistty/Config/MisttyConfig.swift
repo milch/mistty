@@ -179,18 +179,7 @@ struct UIConfig: Sendable, Equatable {
   }
 }
 
-struct IntegrationConfig: Sendable, Equatable {
-  var claude = true
-  var codex = true
-
-  func shimDirectories(in resources: URL) -> [String] {
-    let shims = resources.appendingPathComponent("shims")
-    var directories: [String] = []
-    if claude { directories.append(shims.appendingPathComponent("claude").path) }
-    if codex { directories.append(shims.appendingPathComponent("codex").path) }
-    return directories
-  }
-}
+typealias IntegrationConfig = MisttyShared.IntegrationConfig
 
 struct MisttyConfig: Sendable, Equatable {
   /// UI-visible fallback values for the top-level ghostty passthrough keys
@@ -439,10 +428,7 @@ struct MisttyConfig: Sendable, Equatable {
         )
       }
     }
-    if let integrations = table["integrations"]?.table {
-      if let claude = integrations["claude"]?.bool { config.integrations.claude = claude }
-      if let codex = integrations["codex"]?.bool { config.integrations.codex = codex }
-    }
+    config.integrations = IntegrationConfig(table: table["integrations"]?.table)
     if let notifTable = table["notifications"]?.table {
       if let enabled = notifTable["enabled"]?.bool {
         config.notifications.enabled = enabled

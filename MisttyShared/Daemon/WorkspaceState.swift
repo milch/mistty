@@ -114,6 +114,7 @@ package struct WorkspacePane: Identifiable, Codable, Equatable, Sendable {
     package var directory: URL
     package var currentWorkingDirectory: URL?
     package var processTitle: String?
+    package var exitStatus: Int32?
     package var size = GridSize(columns: 80, rows: 24, pixelWidth: 0, pixelHeight: 0)
     package var id: Int { identity.id }
 }

@@ -81,3 +81,12 @@ extension PopupDefinition: Codable {
     try c.encode(shellWrap, forKey: .shellWrap)
   }
 }
+
+extension PopupDefinition {
+  package var launchCommand: String { shellWrap ? Self.wrapPopupCommand(command) : command }
+
+  package static func wrapPopupCommand(_ cmd: String) -> String {
+    let escaped = cmd.replacingOccurrences(of: "'", with: "'\\''")
+    return "sh -c '\(escaped)'"
+  }
+}

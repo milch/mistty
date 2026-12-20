@@ -26,6 +26,14 @@ final class DaemonFixture {
         try run(Data(#"{"chunks":[],"stream":true}"#.utf8), as: PaneStreamTests.Report.self)
     }
 
+    static func workspaceProbe() throws -> [String: Bool] {
+        try run(Data(#"{"chunks":[],"workspace":true}"#.utf8), as: [String: Bool].self)
+    }
+
+    static func registryProbe() throws -> PaneRegistryTests.Report {
+        try run(Data(#"{"chunks":[],"registry":true}"#.utf8), as: PaneRegistryTests.Report.self)
+    }
+
     static func ptyProbe() throws -> PTYJobTests.Report {
         try run(Data(#"{"chunks":[],"pty":true}"#.utf8), as: PTYJobTests.Report.self)
     }
