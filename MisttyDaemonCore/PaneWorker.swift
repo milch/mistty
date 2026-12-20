@@ -177,11 +177,23 @@ public final class PaneWorker: @unchecked Sendable {
 
     package func snapshot() throws -> SnapshotCut { try queue.sync { try snapshot(generation: UUID()) } }
 
+    #if MISTTY_PROFILE
+    private var measurements: [[String: Int]] = []
+    #endif
+
     private func install(generation: UUID, stream: PaneSubscription) throws -> SnapshotCut {
+        #if MISTTY_PROFILE
+        let started = DispatchTime.now().uptimeNanoseconds
+        #endif
         let cut = try snapshot(generation: generation)
         try stream.start(cut)
         subscription?.stop()
         subscription = stream
+        #if MISTTY_PROFILE
+        let elapsed = DispatchTime.now().uptimeNanoseconds - started
+        measurements.append(["pause_ns": Int(elapsed), "snapshot_bytes": cut.bytes.count,
+                             "grid_rows": Int(size.rows), "history_rows": try terminal.historyRows()])
+        #endif
         return cut
     }
 
@@ -325,6 +337,14 @@ public final class PaneWorker: @unchecked Sendable {
     public func close() {
         clipboard?.bind(identity, session: nil)
         queue.sync {
+            #if MISTTY_PROFILE
+            var usage = rusage()
+            if let root = DaemonMode.fixtureRoot, getrusage(RUSAGE_SELF, &usage) == 0 {
+                let report: [String: Any] = ["cuts": measurements, "max_rss": usage.ru_maxrss]
+                let path = URL(filePath: root).appendingPathComponent("pane-\(identity.id).json")
+                try? JSONSerialization.data(withJSONObject: report).write(to: path)
+            }
+            #endif
             closed = true
             onDismiss = nil
             finish(terminate: true)

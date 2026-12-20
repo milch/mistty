@@ -41,7 +41,7 @@ enum MisttyMain {
         exit(EX_USAGE)
       #endif
     }
-    #if DEBUG
+    #if DEBUG || MISTTY_PROFILE
       let fixture = Bundle.main.bundleIdentifier?.hasPrefix("com.mistty.fixture.") == true
       if fixture || DaemonMode.fixtureRoot != nil {
         guard fixture, let root = DaemonMode.fixtureRoot,
@@ -58,7 +58,7 @@ enum MisttyMain {
       }
       directOwner = owner
     } catch {
-      #if DEBUG
+      #if DEBUG || MISTTY_PROFILE
         if fixture { exit(EX_USAGE) }
       #endif
       _ = NSApplication.shared
@@ -69,7 +69,7 @@ enum MisttyMain {
         return
       }
     }
-    #if DEBUG
+    #if DEBUG || MISTTY_PROFILE
       if fixture { exit(EX_USAGE) }
     #endif
     MisttyApp.main()

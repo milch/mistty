@@ -53,6 +53,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
   private func connectDaemon() async {
     guard let coordinator else { return }
+    #if MISTTY_PROFILE
+      let start = DispatchTime.now().uptimeNanoseconds
+    #endif
     let data = importData
     importData = nil
     let launcher = DaemonLauncher(role: .gui) { data }
@@ -60,7 +63,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
       if DaemonMode.enabled {
         do { welcome = try await launcher.connectOrStart(.GUI) }
         catch Startup.recovery {
-          #if DEBUG
+          #if DEBUG || MISTTY_PROFILE
             if DaemonMode.fixtureRoot != nil { throw Startup.recovery }
           #endif
           let alert = NSAlert()
@@ -90,7 +93,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
       }
       coordinator.replica.onDisconnect = { [weak self] in self?.resumeDaemon() }
       daemonMenu = DaemonMenu(coordinator: coordinator, delegate: self)
-      #if DEBUG
+      #if MISTTY_PROFILE
+        FileHandle.standardOutput.write(Data("attached \(getpid())\n".utf8))
+        Thread.detachNewThread {
+          _ = readLine()
+          DispatchQueue.main.async { NSApp.terminate(nil) }
+        }
+        try await DaemonProfile.run(coordinator, start: start)
+      #elseif DEBUG
         if DaemonMode.fixtureRoot != nil {
           FileHandle.standardOutput.write(Data("attached \(getpid())\n".utf8))
           Thread.detachNewThread { [weak self] in
@@ -102,7 +112,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         }
       #endif
     } catch {
-      #if DEBUG
+      #if DEBUG || MISTTY_PROFILE
         if DaemonMode.fixtureRoot != nil {
           FileHandle.standardOutput.write(Data("rejected \(error.localizedDescription)\n".utf8))
           NSApp.terminate(nil)

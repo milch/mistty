@@ -25,8 +25,8 @@ class Fixture:
                         MISTTY_SOCKET=str(root / "mistty-dev.sock"))
         self.identifier = "com.mistty.fixture." + token
 
-    def prepare(self):
-        shutil.copytree("build/Mistty-dev.app", self.app, symlinks=True)
+    def prepare(self, source="build/Mistty-dev.app"):
+        shutil.copytree(source, self.app, symlinks=True)
         subprocess.run(["plutil", "-replace", "CFBundleIdentifier", "-string", self.identifier,
                         self.app / "Contents/Info.plist"], check=True)
         subprocess.run(["codesign", "-fs", "-", self.app], check=True)

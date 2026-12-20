@@ -4,7 +4,7 @@ import MachO
 
 package enum DaemonMode {
     package static var fixtureRoot: String? {
-        #if DEBUG
+        #if DEBUG || MISTTY_PROFILE
         if let root = ProcessInfo.processInfo.environment["MISTTY_FIXTURE_ROOT"] {
             let prefix = "/private/tmp/mistty-"
             var info = stat()
@@ -14,7 +14,11 @@ package enum DaemonMode {
             return root
         }
         #endif
+        #if MISTTY_PROFILE
+        exit(EX_USAGE)
+        #else
         return nil
+        #endif
     }
 
     package static var configURL: URL {

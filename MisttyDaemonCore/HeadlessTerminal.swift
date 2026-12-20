@@ -150,7 +150,15 @@ public final class HeadlessTerminal {
         }
     }
 
-    func configure(_ policy: TerminalPolicy) throws {
+    #if MISTTY_PROFILE
+    func historyRows() throws -> Int {
+        var count = 0
+        try Self.check(ghostty_terminal_get(terminal, GHOSTTY_TERMINAL_DATA_SCROLLBACK_ROWS, &count))
+        return count
+    }
+    #endif
+
+    package func configure(_ policy: TerminalPolicy) throws {
         var bytes = policy.scrollbackBytes
         try Self.check(ghostty_terminal_set(terminal, GHOSTTY_TERMINAL_OPT_SCROLLBACK_MAX_BYTES, &bytes))
         if var lines = policy.scrollbackLines {

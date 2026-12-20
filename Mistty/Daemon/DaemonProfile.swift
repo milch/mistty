@@ -1,0 +1,64 @@
+#if MISTTY_PROFILE
+import AppKit
+import GhosttyKit
+import MisttyShared
+
+@MainActor
+enum DaemonProfile {
+    private static func line(_ index: Int) -> String {
+        "row-\(index) compiling module-\(index) from Sources/Package/Feature.swift"
+    }
+
+    static func run(_ coordinator: WindowCoordinator, start: UInt64) async throws {
+        let replica = coordinator.replica
+        guard let active = replica.state.activePane?.identity else { throw POSIXError(.ENOENT) }
+        let others = replica.state.panes.map(\.identity).filter { $0 != active }
+        for pane in [active] + others {
+            let begin = pane == active ? start : DispatchTime.now().uptimeNanoseconds
+            if pane != active { try await replica.send(.focusPane(pane)) }
+            let view = try await waitForView(coordinator, pane: pane, marker: line(10_024))
+            let frame = DispatchTime.now().uptimeNanoseconds - begin
+            let input = DispatchTime.now().uptimeNanoseconds
+            view.insertText("ping\n", replacementRange: NSRange(location: NSNotFound, length: 0))
+            let live = try await waitForView(coordinator, pane: pane, marker: "pong")
+            let latency = DispatchTime.now().uptimeNanoseconds - input
+            let mounted = replica.state.panes.compactMap { coordinator.resolve($0.identity)?.surfaceViewIfLoaded }
+                .filter { $0.remote != nil && $0.window?.isVisible == true }
+            guard view === live, mounted.count == 1, let grid = view.viewportGridSize(),
+                  let text = view.readText(startRow: 0, startCol: 0, endRow: Int(UInt32.max),
+                                           endCol: grid.cols - 1, pointTag: GHOSTTY_POINT_SCREEN)
+            else { throw POSIXError(.EINVAL) }
+            let rows = text.split(separator: "\n").filter { $0.hasPrefix("row-") }
+            var usage = rusage()
+            guard rows.count == 10_024, rows.enumerated().allSatisfy({ i, row in
+                row == line(i + 1)
+            }), getrusage(RUSAGE_SELF, &usage) == 0 else { throw POSIXError(.EIO) }
+            let report = ["pane": pane.id, "frame_ns": Int(frame), "input_ns": Int(latency),
+                          "rows": rows.count, "max_rss": usage.ru_maxrss]
+            FileHandle.standardOutput.write(try JSONEncoder().encode(report) + [10])
+        }
+    }
+
+    private static func waitForView(_ coordinator: WindowCoordinator, pane: PaneIdentity,
+                                    marker: String) async throws -> TerminalSurfaceView {
+        let end = ContinuousClock.now + .seconds(5)
+        while ContinuousClock.now < end {
+            if let view = coordinator.resolve(pane)?.surfaceViewIfLoaded, view.remote != nil,
+               view.acceptsKeyboardInput, view.window?.isVisible == true, view.layer?.contents != nil,
+               let grid = view.viewportGridSize(),
+               let viewport = view.readText(startRow: 0, startCol: 0, endRow: grid.rows - 1, endCol: grid.cols - 1),
+               viewport.contains(marker) {
+                if marker != "pong" {
+                    let rows = viewport.split(separator: "\n")
+                    guard rows.count == grid.rows, rows.enumerated().allSatisfy({ i, row in
+                        row == line(10_025 - grid.rows + i)
+                    }) else { throw POSIXError(.EINVAL) }
+                }
+                return view
+            }
+            try await Task.sleep(for: .milliseconds(1))
+        }
+        throw POSIXError(.ETIMEDOUT)
+    }
+}
+#endif

@@ -8,6 +8,7 @@ enum Probe {
     private struct Request: Decodable {
         let chunks: [Data]
         let limit: Int?
+        let scrollbackLines: Int?
         let attention: Bool?
         let clipboard: Bool?
         let registry: Bool?
@@ -67,6 +68,9 @@ enum Probe {
             throw HeadlessTerminal.Failure.invalidConfiguration
         }
         var terminal = try HeadlessTerminal(size: initial, limit: limit)
+        var policy = TerminalPolicy()
+        policy.scrollbackLines = request.scrollbackLines
+        try terminal.configure(policy)
         var response = Response()
         for (index, chunk) in request.chunks.enumerated() {
             terminal.feed(chunk)

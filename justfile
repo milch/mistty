@@ -176,6 +176,9 @@ bundle: build
     codesign -s - -f --entitlements Mistty-dev.entitlements "$APP"
     echo "Bundled: $APP"
 
+daemon-profile:
+    bash Tests/Daemon/performance.sh
+
 daemon-proof: bundle
     bash Tests/Daemon/continuity.sh
 
