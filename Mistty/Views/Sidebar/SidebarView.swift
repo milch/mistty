@@ -109,6 +109,12 @@ struct SidebarView: View {
   }
 }
 
+private extension Color {
+  static func completionTint(_ scheme: ColorScheme) -> Color {
+    scheme == .dark ? Color(red: 0.28, green: 0.77, blue: 0.46) : Color(red: 0.13, green: 0.63, blue: 0.34)
+  }
+}
+
 private struct SidebarAttentionRow: View {
   @Environment(\.colorScheme) private var colorScheme
   let row: AttentionRow
@@ -125,7 +131,7 @@ private struct SidebarAttentionRow: View {
       tint = dark ? Color(red: 0.92, green: 0.60, blue: 0.22) : Color(red: 0.88, green: 0.51, blue: 0.09)
     case .completed:
       indicator = AgentStatusIndicator(.done)
-      tint = dark ? Color(red: 0.28, green: 0.77, blue: 0.46) : Color(red: 0.13, green: 0.63, blue: 0.34)
+      tint = .completionTint(colorScheme)
     case .notification:
       indicator = .notification
       tint = dark ? Color(red: 0.65, green: 0.66, blue: 0.71) : Color(red: 0.51, green: 0.52, blue: 0.56)
@@ -349,6 +355,7 @@ struct SessionRowView: View {
 }
 
 struct SidebarTabRow: View {
+  @Environment(\.colorScheme) private var colorScheme
   @Bindable var session: MisttySession
   @Bindable var state: WindowState
   @Bindable var tab: MisttyTab
@@ -371,11 +378,21 @@ struct SidebarTabRow: View {
     return [AgentStatus.needsInput, .working, .done, .idle].first { statuses.contains($0) }
   }
 
+  private var unreadTint: Color? {
+    switch tab.unreadReason {
+    case .completed: .completionTint(colorScheme)
+    case .waiting, .notification: .orange
+    case nil: nil
+    }
+  }
+
   var body: some View {
+    let unread = unreadTint
+    let highlight = isActiveTab ? Color.accentColor : unread
     HStack {
       Text(String(ProcessIcon.glyph(forProcessTitle: tab.activePane?.processTitle)))
         .font(.custom(ProcessIcon.fontName, size: 12))
-        .foregroundStyle(tab.hasUnread ? Color.orange : (isActiveTab ? Color.accentColor : .secondary))
+        .foregroundStyle(unread ?? (isActiveTab ? Color.accentColor : .secondary))
         .frame(width: 14, alignment: .center)
       if isEditing {
         TextField(
@@ -417,10 +434,10 @@ struct SidebarTabRow: View {
     .padding(.vertical, 2)
     .background {
       RoundedRectangle(cornerRadius: 4)
-        .fill(rowBackgroundColor)
+        .fill((highlight ?? .clear).opacity(0.18))
     }
     .overlay(alignment: .leading) {
-      if let stripeColor = leadingStripeColor {
+      if let stripeColor = highlight {
         RoundedRectangle(cornerRadius: 1)
           .fill(stripeColor)
           .frame(width: 2)
@@ -515,18 +532,6 @@ struct SidebarTabRow: View {
     // Hand first responder back to the terminal so subsequent
     // keystrokes don't stay trapped in the detached NSTextField.
     tab.activePane?.focusKeyboardInput()
-  }
-
-  private var rowBackgroundColor: Color {
-    if isActiveTab { return Color.accentColor.opacity(0.18) }
-    if tab.hasUnread { return Color.orange.opacity(0.18) }
-    return Color.clear
-  }
-
-  private var leadingStripeColor: Color? {
-    if isActiveTab { return Color.accentColor }
-    if tab.hasUnread { return Color.orange }
-    return nil
   }
 }
 

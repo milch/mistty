@@ -28,6 +28,15 @@ private extension PaneAttention {
   }
 }
 
+extension MisttyTab {
+  var unreadReason: AttentionRow.Reason? {
+    guard hasUnread else { return nil }
+    if panes.contains(where: { $0.attention.reason == .waiting }) { return .waiting }
+    if panes.contains(where: { $0.attention.reason == .completed }) { return .completed }
+    return .notification
+  }
+}
+
 struct AttentionCounts: Equatable {
   var waiting = 0
   var running = 0

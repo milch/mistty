@@ -39,6 +39,7 @@ final class AttentionOrderTests: XCTestCase {
 
     first.hasBell = true
     XCTAssertTrue(first.hasUnread)
+    XCTAssertEqual(first.unreadReason, .notification)
     XCTAssertTrue(store.attentionRows.isEmpty)
     XCTAssertEqual(store.attentionCounts, AttentionCounts())
 
@@ -111,12 +112,28 @@ final class AttentionOrderTests: XCTestCase {
 
     store.record(.agent("claude", .done), paneID: pane.id, viewed: false)
     XCTAssertEqual(store.attentionRows.first?.reason, .completed)
+    XCTAssertEqual(tab.unreadReason, .completed)
     XCTAssertTrue(tab.hasUnread)
     store.record(.review, paneID: pane.id, viewed: true)
+    XCTAssertNil(tab.unreadReason)
     XCTAssertFalse(tab.hasUnread)
     store.record(.osc("Build", "Ready"), paneID: pane.id, viewed: false)
     XCTAssertEqual(store.attentionRows.first?.reason, .notification)
+    XCTAssertEqual(tab.unreadReason, .notification)
     XCTAssertEqual(store.attentionRows.first?.status, .done)
     XCTAssertTrue(tab.hasUnread)
+  }
+
+  func testWaitingSplitTakesPriorityOverUnreadCompletion() {
+    let store = WindowsStore()
+    let tab = store.createWindow().createSession(name: "Test", directory: URL(fileURLWithPath: "/tmp")).activeTab!
+    let done = tab.activePane!
+    tab.splitActivePane(direction: .horizontal)
+    let waiting = tab.activePane!
+    store.record(.agent("codex", .done), paneID: done.id, viewed: false)
+    store.record(.agent("claude", .needsInput), paneID: waiting.id, viewed: false)
+    XCTAssertEqual(tab.unreadReason, .waiting)
+    store.record(.agent("claude", .working), paneID: waiting.id, viewed: false)
+    XCTAssertEqual(tab.unreadReason, .completed)
   }
 }
