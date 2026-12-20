@@ -10,6 +10,14 @@ The agreed design is a full session daemon, one attached GUI at a time, concurre
 
 The guarantee covers GUI quit, crash, force quit and compatible app updates within one macOS login. A daemon failure, logout, reboot or lost SSH connection can end jobs. Existing command and conversation restoration remains useful for cold starts. Remote attachment, concurrent GUIs, daemon hot replacement and restoring RAM after a reboot are outside v1.
 
+## P1 follow-up — Remote daemons from the session switcher
+
+From the session switcher (⌘J), select a remote host to start `misttyd` there or reconnect to its existing daemon. Show the host alongside its sessions so users can switch between local and remote workspaces. The remote daemon owns the PTYs, panes, tabs and sessions. Closing Mistty or losing the network connection must leave those jobs running on the host.
+
+Remote agents should have full feature parity with local agents, including CLI and hook integration, live status, needs-input and completion notifications, unread state, Attention ordering and jumping to the originating pane. Keep host and pane identities distinct when two machines use the same numeric IDs.
+
+To verify parity, launch an agent on a remote host from ⌘J, disconnect, let the agent finish, then reconnect through ⌘J. The original workspace and scrollback should return, and Attention should take the user to the same remote pane with the completion still unread until viewed.
+
 ## Approaches
 
 | Approach | Benefit | Cost |
