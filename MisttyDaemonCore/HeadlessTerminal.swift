@@ -65,10 +65,16 @@ public final class HeadlessTerminal {
         bytes.withUnsafeBytes { raw in
             let buffer = raw.bindMemory(to: UInt8.self)
             guard let base = buffer.baseAddress else { return }
-            var start = 0
-            for i in buffer.indices where buffer[i] == 7 || buffer[i] == 92 || i == buffer.count - 1 {
-                ghostty_terminal_vt_write(terminal, base + start, i + 1 - start)
-                start = i + 1
+            var stop = GhosttyTerminalWriteStop()
+            stop.size = MemoryLayout.size(ofValue: stop)
+            var offset = 0
+            while offset < buffer.count {
+                let result = ghostty_terminal_vt_write_until(
+                    terminal, base + offset, buffer.count - offset,
+                    UInt32(GHOSTTY_TERMINAL_BOUNDARY_OSC_END.rawValue), &stop)
+                if result == GHOSTTY_NO_VALUE { break }
+                precondition(result == GHOSTTY_SUCCESS && stop.consumed > 0)
+                offset += stop.consumed
                 if titleChanged {
                     titleChanged = false
                     var title = GhosttyString()

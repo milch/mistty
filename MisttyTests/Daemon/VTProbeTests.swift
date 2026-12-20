@@ -23,6 +23,12 @@ final class VTProbeTests: XCTestCase {
         XCTAssertEqual(restored.text, "AB")
     }
 
+    func testEscapeEndsTitleAndStartsNextTitle() throws {
+        let pair = "\u{1b}]2;first\u{1b}]2;second\u{7}"
+        let restored = try DaemonFixture.probe([Data(pair.utf8)])
+        XCTAssertEqual(restored.titleEvents, ["first", "second"])
+    }
+
     func testMultipleTitlesInLargeFrame() throws {
         let pair = "\u{1b}]2;first\u{7}\u{1b}]2;second\u{1b}\\"
         let restored = try DaemonFixture.probe([Data(String(repeating: pair, count: 5000).utf8)])
