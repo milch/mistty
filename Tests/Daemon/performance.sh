@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
+just _ghostty-build-inputs | cmp - vendor/ghostty/zig-out/.mistty-build
 build=.build/daemon-profile
 swift build -c release --scratch-path "$build" -Xswiftc -DMISTTY_PROFILE --disable-automatic-resolution
 root=$(mktemp -d /private/tmp/mistty-profile.XXXXXXXX)

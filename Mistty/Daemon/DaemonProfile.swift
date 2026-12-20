@@ -18,10 +18,21 @@ enum DaemonProfile {
             if pane != active { try await replica.send(.focusPane(pane)) }
             let view = try await waitForView(coordinator, pane: pane, marker: line(10_024))
             let frame = DispatchTime.now().uptimeNanoseconds - begin
+            guard let native = view.remote, native.historyPending == PaneDisplay.progressive else {
+                throw POSIXError(.EINVAL)
+            }
             let input = DispatchTime.now().uptimeNanoseconds
             view.insertText("ping\n", replacementRange: NSRange(location: NSNotFound, length: 0))
             let live = try await waitForView(coordinator, pane: pane, marker: "pong")
             let latency = DispatchTime.now().uptimeNanoseconds - input
+            let progressive = native.historyPending
+            guard progressive == PaneDisplay.progressive else { throw POSIXError(.EINVAL) }
+            native.startHistory = true
+            let deadline = ContinuousClock.now + .seconds(5)
+            while native.historyPending {
+                guard ContinuousClock.now < deadline, view.remote === native else { throw POSIXError(.ETIMEDOUT) }
+                try await Task.sleep(for: .milliseconds(1))
+            }
             let mounted = replica.state.panes.compactMap { coordinator.resolve($0.identity)?.surfaceViewIfLoaded }
                 .filter { $0.remote != nil && $0.window?.isVisible == true }
             guard view === live, mounted.count == 1, let grid = view.viewportGridSize(),
@@ -34,6 +45,8 @@ enum DaemonProfile {
                 row == line(i + 1)
             }), getrusage(RUSAGE_SELF, &usage) == 0 else { throw POSIXError(.EIO) }
             let report = ["pane": pane.id, "frame_ns": Int(frame), "input_ns": Int(latency),
+                          "transfer_ns": Int(native.transferTime), "initialize_ns": Int(native.initializeTime),
+                          "history_ns": Int(native.historyTime), "ready": progressive ? 1 : 0,
                           "rows": rows.count, "max_rss": usage.ru_maxrss]
             FileHandle.standardOutput.write(try JSONEncoder().encode(report) + [10])
         }

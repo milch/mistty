@@ -57,7 +57,7 @@ def descriptors(pid):
 
 
 def environment(root):
-    return dict(HOME=str(root), CFFIXED_USER_HOME=str(root), TMPDIR=str(root),
+    return dict(HOME=str(root), XDG_STATE_HOME=str(root), CFFIXED_USER_HOME=str(root), TMPDIR=str(root),
                 PATH="/usr/bin:/bin:/usr/sbin:/sbin", LANG="en_US.UTF-8",
                 MISTTY_PROOF_DRIVER="1")
 

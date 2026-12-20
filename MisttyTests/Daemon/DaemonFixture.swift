@@ -39,6 +39,12 @@ final class DaemonFixture {
     }
 
     static func run<T: Decodable>(_ request: Data, as type: T.Type) throws -> T {
+        let data = try probeBytes(request)
+        guard data.last == 10 else { throw Failure.missingFrame }
+        return try JSONDecoder().decode(type, from: data)
+    }
+
+    static func probeBytes(_ request: Data) throws -> Data {
         let process = Process()
         process.executableURL = Bundle(for: DaemonFixture.self).bundleURL
             .deletingLastPathComponent().appendingPathComponent("misttyd")
@@ -75,10 +81,8 @@ final class DaemonFixture {
             throw Failure.timeout
         }
         guard process.terminationStatus == 0 else { throw Failure.exit(process.terminationStatus) }
-        guard let data = try response.get(), data.last == 10 else {
-            throw Failure.missingFrame
-        }
-        return try JSONDecoder().decode(type, from: data)
+        guard let data = try response.get() else { throw Failure.missingFrame }
+        return data
     }
 }
 

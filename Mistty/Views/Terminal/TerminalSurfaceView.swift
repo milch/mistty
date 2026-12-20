@@ -165,7 +165,8 @@ final class TerminalSurfaceView: NSView {
   }
 
   init?(
-    remoteApp: ghostty_app_t, frame: NSRect, scale: CGFloat, snapshot: SnapshotCut, ui: UIConfig = UIConfig(),
+    remoteApp: ghostty_app_t, frame: NSRect, scale: CGFloat, snapshot: SnapshotCut,
+    progressive: Bool = false, ui: UIConfig = UIConfig(),
     write: @escaping @MainActor (Data) -> Void, geometry: @escaping @MainActor (GridSize) -> Void
   ) {
     isRemoteSurface = true
@@ -182,7 +183,7 @@ final class TerminalSurfaceView: NSView {
     config.scale_factor = Double(scale)
     config.context = GHOSTTY_SURFACE_CONTEXT_WINDOW
     guard let native = NativeRemoteSurface(
-      app: remoteApp, config: config, snapshot: snapshot.bytes, write: write,
+      app: remoteApp, config: config, snapshot: snapshot.bytes, progressive: progressive, write: write,
       geometry: { proposal in
         geometry(GridSize(columns: proposal.columns, rows: proposal.rows,
                           pixelWidth: proposal.width_px, pixelHeight: proposal.height_px))

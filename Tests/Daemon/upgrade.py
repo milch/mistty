@@ -11,7 +11,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 from launch import Fixture, children, identity, require, wait_for
 
 OLD, NEW = "1.9.0", "1.10.0"
-FIRST_RELEASE_CODEC = "ghostty-83fb95624-patches-3b4cc25a9bb3c09f-native-ReleaseFast-app-runtime-none-lib-vt-v1"
+FIRST_RELEASE_CODEC = "ghostty-83fb95624-patches-966606220a2da365-native-ReleaseFast-app-runtime-none-lib-vt-v1"
 
 
 def sign(app, build):

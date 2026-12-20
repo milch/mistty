@@ -3,6 +3,18 @@ import Darwin
 import XCTest
 
 final class DaemonHandshakeTests: XCTestCase {
+    func testCodecMatchesPrivateNativeBuild() throws {
+        let root = URL(fileURLWithPath: #filePath).deletingLastPathComponent()
+            .deletingLastPathComponent().deletingLastPathComponent()
+        let stamp = root.appendingPathComponent("vendor/ghostty/zig-out/.mistty-build")
+        let fields = try String(contentsOf: stamp, encoding: .utf8).split(separator: "\n")
+        guard fields.count == 4 else { return XCTFail("Incomplete Ghostty build stamp") }
+        XCTAssertEqual(fields[0].prefix(9), "83fb95624")
+        XCTAssertEqual(fields[2], "-Dapp-runtime=none -Doptimize=ReleaseFast -Dxcframework-target=native -Demit-macos-app=false")
+        XCTAssertEqual(fields[3], "-Demit-lib-vt=true -Demit-xcframework=true -Doptimize=ReleaseFast")
+        XCTAssertEqual(Handshake.codec, "ghostty-83fb95624-patches-\(fields[1].prefix(16))-native-ReleaseFast-app-runtime-none-lib-vt-v1")
+    }
+
     private func fixture() throws -> String {
         let root = "/private/tmp/mistty-\(UUID())"
         try FileManager.default.createDirectory(atPath: root, withIntermediateDirectories: false,

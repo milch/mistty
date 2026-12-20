@@ -23,9 +23,10 @@ done
 """
 
 
-def measure(app, count):
+def measure(app, count, mode):
     fixture = Fixture()
     fixture.env.pop("MISTTY_PROOF_DRIVER")
+    fixture.env["MISTTY_HISTORY"] = mode
     try:
         fixture.prepare(app)
         job = fixture.root / "job.sh"
@@ -56,6 +57,8 @@ def measure(app, count):
                 samples = wait_for(lambda: reports(len(samples) + 1), "native sample")
             require(len(samples) == count, "one native sample per pane")
             require({row["pane"] for row in samples} == set(range(1, count + 1)), "visible panes")
+            require(all(row["ready"] == (mode == "ready") and
+                        (row["history_ns"] > 0) == (mode == "ready") for row in samples), "native decoder")
             daemon_fds, client_fds = descriptors(daemon), descriptors(client)
         call("daemon", "stop", "--yes")
         workers = [json.loads((fixture.root / f"pane-{i}.json").read_text()) for i in range(1, count + 1)]
@@ -68,8 +71,11 @@ def measure(app, count):
         inputs = [sample["input_ns"] / 1e6 for sample in samples]
         switches = [sample["frame_ns"] / 1e6 for sample in samples[1:]]
         switch_ms = f"{statistics.median(switches):.3f}" if switches else "n/a"
-        print(f"PASS full panes={count} visible=1 history=10000 grid=24 "
+        transfer, initialize, history = (statistics.median(row[key] for row in samples) / 1e6
+                                         for key in ("transfer_ns", "initialize_ns", "history_ns"))
+        print(f"PASS {mode} panes={count} visible=1 history=10000 grid=24 "
               f"first_ms={samples[0]['frame_ns']/1e6:.3f} "
+              f"transfer/init/history_ms_median={transfer:.3f}/{initialize:.3f}/{history:.3f} "
               f"switch_ms_median={switch_ms} input_ms_median/max={statistics.median(inputs):.3f}/{max(inputs):.3f} "
               f"pause_ms_median/max={statistics.median(pauses):.3f}/{max(pauses):.3f} "
               f"snapshot_bytes_max={max(c['snapshot_bytes'] for c in cuts)} "
@@ -83,4 +89,5 @@ def measure(app, count):
 
 if __name__ == "__main__":
     for count in (1, 10, 50):
-        measure(sys.argv[1], count)
+        for mode in ("full", "ready"):
+            measure(sys.argv[1], count, mode)

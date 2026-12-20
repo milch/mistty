@@ -5,7 +5,7 @@ tmp=$(mktemp -d)
 trap 'rm -rf "$tmp"' EXIT
 lib="$kit/libghostty-internal.a"
 nm -gU "$lib" > "$tmp/symbols"
-for symbol in ghostty_surface_new_remote ghostty_surface_remote_feed ghostty_surface_remote_resize; do
+for symbol in ghostty_surface_new_remote ghostty_surface_new_remote_ready ghostty_surface_remote_history ghostty_surface_remote_feed ghostty_surface_remote_resize; do
   grep -q " _$symbol$" "$tmp/symbols" || { echo "error: missing $symbol"; exit 1; }
 done
 swift build --product misttyd
@@ -16,7 +16,7 @@ testRemoteSurface() {
   local chunks
   chunks=$(printf 'restored\033[?1004h%b' "$2" | base64)
   printf '{"chunks":["%s"],"snapshot":true}\n' "$chunks" |
-    .build/debug/misttyd --probe | "$tmp/probe" "$tmp/spawned" "$1" > "$tmp/counts"
+    .build/debug/misttyd --probe | HOME="$tmp" XDG_STATE_HOME="$tmp" "$tmp/probe" "$tmp/spawned" "$1" > "$tmp/counts"
   read -r user_writes automatic_replies geometry_requests < "$tmp/counts"
   spawn_count=$(find "$tmp" -name spawned | wc -l | tr -d ' ')
   test "$spawn_count" = 0 && \

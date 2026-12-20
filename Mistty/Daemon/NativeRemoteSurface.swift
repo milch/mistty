@@ -5,6 +5,8 @@ import GhosttyKit
 final class NativeRemoteSurface {
     private final class Callbacks {
         let write: @MainActor (Data) -> Void
+        var deferredGeometry: ghostty_surface_size_s?
+        var deferGeometry = false
         let geometry: @MainActor (ghostty_surface_size_s) -> Void
 
         init(write: @escaping @MainActor (Data) -> Void,
@@ -16,11 +18,28 @@ final class NativeRemoteSurface {
 
     let surface: ghostty_surface_t
     private let callbacks: Callbacks
+    #if MISTTY_PROFILE
+    var startHistory = false
+    var transferTime: UInt64 = 0
+    private(set) var initializeTime: UInt64 = 0
+    private(set) var historyTime: UInt64 = 0
+    #endif
+    private var history: Data?
+    var historyPending: Bool { history != nil }
 
-    init?(app: ghostty_app_t, config: ghostty_surface_config_s, snapshot: Data,
+    enum HistoryStep: Equatable {
+        case page(Int), image(Int), finish
+    }
+
+    enum HistoryError: Error {
+        case invalidSnapshot
+    }
+
+    init?(app: ghostty_app_t, config: ghostty_surface_config_s, snapshot: Data, progressive: Bool = false,
           write: @escaping @MainActor (Data) -> Void,
           geometry: @escaping @MainActor (ghostty_surface_size_s) -> Void) {
         let callbacks = Callbacks(write: write, geometry: geometry)
+        callbacks.deferGeometry = progressive
         var table = ghostty_remote_callbacks_s(
             context: Unmanaged.passUnretained(callbacks).toOpaque(),
             write: { context, bytes, count in
@@ -32,16 +51,30 @@ final class NativeRemoteSurface {
             geometry: { context, proposal in
                 guard let context else { return }
                 let callbacks = Unmanaged<Callbacks>.fromOpaque(context).takeUnretainedValue()
-                MainActor.assumeIsolated { callbacks.geometry(proposal) }
+                MainActor.assumeIsolated {
+                    if callbacks.deferGeometry { callbacks.deferredGeometry = proposal }
+                    else { callbacks.geometry(proposal) }
+                }
             }
         )
         var config = config
+        #if MISTTY_PROFILE
+        let start = DispatchTime.now().uptimeNanoseconds
+        #endif
+        var consumed = 0
         guard let surface = snapshot.withUnsafeBytes({ raw in
-            ghostty_surface_new_remote(app, &config, raw.bindMemory(to: UInt8.self).baseAddress,
-                                       raw.count, &table)
+            let start = raw.bindMemory(to: UInt8.self).baseAddress
+            if progressive {
+                return ghostty_surface_new_remote_ready(app, &config, start, raw.count, &table, &consumed)
+            }
+            return ghostty_surface_new_remote(app, &config, start, raw.count, &table)
         }) else { return nil }
+        #if MISTTY_PROFILE
+        initializeTime = DispatchTime.now().uptimeNanoseconds - start
+        #endif
         self.callbacks = callbacks
         self.surface = surface
+        if progressive { history = snapshot.dropFirst(consumed) }
     }
 
     isolated deinit {
@@ -57,6 +90,34 @@ final class NativeRemoteSurface {
         let bytes = UnsafeRawBufferPointer(start: text, count: Int(selection.text_len))
         destination(String(decoding: bytes, as: UTF8.self))
         return true
+    }
+
+    @discardableResult
+    func advanceHistory() throws -> HistoryStep {
+        guard let history else { throw HistoryError.invalidSnapshot }
+        #if MISTTY_PROFILE
+        let start = DispatchTime.now().uptimeNanoseconds
+        defer { historyTime += DispatchTime.now().uptimeNanoseconds - start }
+        #endif
+        let result = history.withUnsafeBytes { raw in
+            ghostty_surface_remote_history(surface, raw.bindMemory(to: UInt8.self).baseAddress, raw.count, true)
+        }
+        switch result.status {
+        case GHOSTTY_HISTORY_PAGE, GHOSTTY_HISTORY_IMAGE:
+            self.history = history.dropFirst(result.consumed)
+            return result.status == GHOSTTY_HISTORY_PAGE ? .page(result.count) : .image(result.count)
+        case GHOSTTY_HISTORY_FINISH:
+            self.history = nil
+            callbacks.deferGeometry = false
+            if let size = callbacks.deferredGeometry {
+                callbacks.deferredGeometry = nil
+                callbacks.geometry(size)
+            }
+            return .finish
+        default:
+            self.history = nil
+            throw HistoryError.invalidSnapshot
+        }
     }
 
     func feed(_ bytes: Data) -> Bool {

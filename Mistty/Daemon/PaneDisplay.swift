@@ -3,8 +3,16 @@ import MisttyShared
 
 @MainActor
 final class PaneDisplay: RemoteSurfaceSink {
+  #if MISTTY_PROFILE
+  static let progressive = ProcessInfo.processInfo.environment["MISTTY_HISTORY"] == "ready"
+  private var transferStart: UInt64 = 0
+  #else
+  static let progressive = false
+  #endif
+
   private let pane: MisttyPane
   private weak var store: WindowsStore?
+  private var historyTask: Task<Void, Never>?
   private var pending: TerminalSurfaceView?
   private var cursor: PaneCursor?
 
@@ -26,6 +34,9 @@ final class PaneDisplay: RemoteSurfaceSink {
             try Task.checkCancellation()
             if case .resync(let reason) = frame.kind { throw RemoteSurface.Failure.resync(reason) }
             if case .published = frame.kind {
+              #if MISTTY_PROFILE
+              transferStart = DispatchTime.now().uptimeNanoseconds
+              #endif
               try remote.begin(frame.cursor, attachment: attachment, send: client.send)
               continue
             }
@@ -35,6 +46,9 @@ final class PaneDisplay: RemoteSurfaceSink {
               try Task.checkCancellation()
               try remote.confirmReady(frame.cursor)
               let view = pane.surfaceViewIfLoaded
+              if let native = view?.remote, native.historyPending {
+                applyHistory(native, cut: frame.cursor, remote: remote, client: client)
+              }
               view?.remotePaste = { [weak remote, weak view, cut = frame.cursor] data in
                 guard view?.acceptsKeyboardInput == true else { return }
                 remote?.paste(data, from: cut)
@@ -68,6 +82,30 @@ final class PaneDisplay: RemoteSurfaceSink {
     }
   }
 
+  private func applyHistory(_ native: NativeRemoteSurface, cut: PaneCursor,
+                            remote: RemoteSurface, client: DaemonClient) {
+    historyTask = Task { [weak native, weak self, weak remote] in
+      do {
+        while native?.historyPending == true {
+          try Task.checkCancellation()
+          guard self?.cursor == cut else { return }
+          #if MISTTY_PROFILE
+          if native?.startHistory != true {
+            try await Task.sleep(for: .milliseconds(1))
+            continue
+          }
+          #endif
+          try native?.advanceHistory()
+          await Task.yield()
+        }
+      } catch {
+        guard !Task.isCancelled, self?.cursor == cut else { return }
+        remote?.disconnect()
+        client.unsubscribe(cut.pane)
+      }
+    }
+  }
+
   func restore(_ snapshot: SnapshotCut, write: @escaping @MainActor (Data) -> Void,
                geometry: @escaping @MainActor (GridSize) -> Void) -> Bool {
     guard let app = GhosttyAppManager.shared.app, let store,
@@ -75,8 +113,15 @@ final class PaneDisplay: RemoteSurfaceSink {
           let window = store.trackedNSWindow(byId: state.id)?.window,
           let bounds = window.contentView?.bounds else { return false }
     cursor = snapshot.cursor
+    #if MISTTY_PROFILE
+    let transfer = DispatchTime.now().uptimeNanoseconds - transferStart
+    #endif
     pending = TerminalSurfaceView(remoteApp: app, frame: bounds, scale: window.backingScaleFactor,
-                                  snapshot: snapshot, ui: MisttyConfig.current.ui, write: write, geometry: geometry)
+                                  snapshot: snapshot, progressive: Self.progressive,
+                                  ui: MisttyConfig.current.ui, write: write, geometry: geometry)
+    #if MISTTY_PROFILE
+    pending?.remote?.transferTime = transfer
+    #endif
     return pending != nil
   }
 
@@ -89,6 +134,8 @@ final class PaneDisplay: RemoteSurfaceSink {
   }
 
   func discard() {
+    historyTask?.cancel()
+    historyTask = nil
     pending?.tearDownSurface()
     pending = nil
     if let cursor, pane.remoteCursor == cursor {

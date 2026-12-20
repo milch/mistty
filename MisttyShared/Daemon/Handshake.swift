@@ -110,7 +110,7 @@ public final class Handshake: Sendable {
         return version
     }()
 
-    public static let codec = "ghostty-83fb95624-patches-3b4cc25a9bb3c09f-native-ReleaseFast-app-runtime-none-lib-vt-v1"
+    public static let codec = "ghostty-83fb95624-patches-966606220a2da365-native-ReleaseFast-app-runtime-none-lib-vt-v1"
     public static let maxSize = 4096
     public let epoch = UUID()
     private let ownerBuild = Handshake.build
