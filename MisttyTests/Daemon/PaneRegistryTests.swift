@@ -82,6 +82,11 @@ final class PaneRegistryTests: XCTestCase {
         XCTAssertEqual(shells["bash"]?.rcfile, "/a b/rc")
         XCTAssertEqual(shells["quoted"]?.rcfile, "/a b/rc")
         XCTAssertEqual(shells["quoted"]?.argv.last, #"exec -l "/Applications/My Tools/bash" --posix"#)
+        XCTAssertEqual(report.freshEnvironment["PAYLOAD"], #"{"ok":true}"#)
+        XCTAssertNil(report.freshEnvironment["\"PAYLOAD"])
+        XCTAssertEqual(shells["outer"]?.rcfile, "/my rc")
+        XCTAssertEqual(shells["outer"]?.argv.last, "exec -l bash --posix -l")
+        XCTAssertEqual(shells["outerNu"]?.argv.last, #"exec -l nu --execute 'use ghostty *' --login --config "/my rc""#)
         XCTAssertEqual(shells["init"]?.rcfile, "/my rc")
         XCTAssertEqual(shells["init"]?.argv.last, "exec -l bash --posix -i")
         XCTAssertEqual(shells["nu"]?.argv.last,

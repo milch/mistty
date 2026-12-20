@@ -101,7 +101,11 @@ struct RegistryProbe {
         let login = try production.prepare(request)
         try files.removeItem(at: config.appendingPathComponent("config.toml"))
         try files.removeItem(at: resources.appendingPathComponent("shims"))
-        try Data("env = OVERRIDE=conf\ncommand = direct:/bin/echo $HOME\n".utf8)
+        try Data("""
+            env = OVERRIDE=conf
+            env = "PAYLOAD={"ok":true}"
+            command = direct:/bin/echo $HOME
+            """.utf8)
             .write(to: config.appendingPathComponent("ghostty.conf"))
         let refreshed = try production.prepare(request)
         let bash = resources.appendingPathComponent("ghostty/shell-integration/bash")
@@ -110,7 +114,9 @@ struct RegistryProbe {
         let commands = [
             "login": "/opt/homebrew/bin/bash -l",
             "bash": #""/Applications/My Tools/bash" --noprofile --norc --rcfile "/a b/rc" -l -- -c 'a b'"#,
-            "quoted": #""/Applications/My Tools/bash" --rcfile "/a b/rc""#,
+            "quoted": #"shell:"/Applications/My Tools/bash" --rcfile "/a b/rc""#,
+            "outer": #""bash --rcfile "/my rc" -l""#,
+            "outerNu": #""nu --login --config "/my rc"""#,
             "init": #"bash --init-file '/my rc' -i"#,
             "nu": #"nu --login --config "/a b/config.nu" - --command"#,
             "direct": "direct:bash -l -- $HOME",
