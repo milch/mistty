@@ -1,8 +1,25 @@
 import Foundation
 import os
 
+package struct DaemonStatus: Codable, Equatable, Sendable {
+    package let epoch: UUID
+    package let revision: UInt64
+    package let windows: Int
+    package let panes: Int
+    package let pid: pid_t
+
+    package init(epoch: UUID, revision: UInt64, windows: Int, panes: Int, pid: pid_t) {
+        self.epoch = epoch
+        self.revision = revision
+        self.windows = windows
+        self.panes = panes
+        self.pid = pid
+    }
+}
+
 public struct Hello: Codable, Sendable {
     public enum Role: String, Codable, Sendable { case gui, probe }
+    package var stop: DaemonStatus?
     public let role: Role
     public let minimum: Int
     public let maximum: Int
@@ -24,10 +41,23 @@ public struct Welcome: Codable, Sendable {
 }
 
 public final class Handshake: Sendable {
-    public enum Failure: String, Codable, Error { case busy, incompatible }
+    public enum Failure: String, Codable, LocalizedError {
+        case busy, incompatible, changed, shutdownFailed
+
+        public var errorDescription: String? {
+            switch self {
+            case .busy: "Another GUI is attached."
+            case .incompatible: "Incompatible daemon. Reconnect with a compatible Mistty build."
+            case .changed: "The workspace changed. Check daemon status and confirm again."
+            case .shutdownFailed: "Could not commit the empty workspace. Check daemon status and checkpoint permissions."
+            }
+        }
+    }
+
     public struct Reply: Codable, Sendable {
         public let welcome: Welcome?
         public let error: Failure?
+        package var status: DaemonStatus?
 
         public init(_ result: Result<Welcome, Failure>) {
             switch result {

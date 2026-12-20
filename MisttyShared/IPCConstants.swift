@@ -13,6 +13,9 @@ public enum MisttyIPC {
     /// happens to contain `MISTTY_SOCKET` from a release instance doesn't
     /// make the dev app try to bind the release socket.
     public static var serverSocketPath: String {
+        if let root = DaemonMode.fixtureRoot {
+            return root + "/mistty\(buildVariantSuffix()).sock"
+        }
         let appSupport = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first!
         return appSupport.appendingPathComponent("Mistty/mistty\(buildVariantSuffix()).sock").path
     }
@@ -37,7 +40,7 @@ public enum MisttyIPC {
     /// by walking up its own executable path, so release CLI → release socket,
     /// dev CLI → dev socket.
     private static func buildVariantSuffix() -> String {
-        buildVariantSuffix(forExecutablePath: Bundle.main.executablePath)
+        buildVariantSuffix(forExecutablePath: DaemonMode.executable.path)
     }
 
     /// Pure implementation, exposed for unit tests.

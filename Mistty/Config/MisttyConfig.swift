@@ -215,6 +215,7 @@ struct MisttyConfig: Sendable, Equatable {
   var restore: RestoreConfig = RestoreConfig()
   var notifications: NotificationsConfig = NotificationsConfig()
   var integrations = IntegrationConfig()
+  var daemonEnabled = false
 
   /// Absolute path to the `zoxide` binary. When set, `ZoxideService` uses
   /// this directly instead of probing common install locations or spawning
@@ -290,6 +291,7 @@ struct MisttyConfig: Sendable, Equatable {
   static func parse(_ toml: String) throws -> MisttyConfig {
     let table = try TOMLTable(string: toml)
     var config = MisttyConfig()
+    config.daemonEnabled = DaemonMode.enabled(table)
     if let size = table["font_size"]?.int { config.fontSize = size }
     if let family = table["font_family"]?.string { config.fontFamily = family }
     if let cursor = table["cursor_style"]?.string { config.cursorStyle = cursor }
@@ -417,8 +419,7 @@ struct MisttyConfig: Sendable, Equatable {
   }
 
   static var configURL: URL {
-    FileManager.default.homeDirectoryForCurrentUser
-      .appendingPathComponent(".config/mistty/config.toml")
+    DaemonMode.configURL
   }
 
   /// Load and parse `config.toml`. Returns Mistty defaults when the file is
@@ -544,6 +545,7 @@ struct MisttyConfig: Sendable, Equatable {
     if scrollMultiplier != MisttyConfig().scrollMultiplier {
       lines.append("scroll_multiplier = \(scrollMultiplier)")
     }
+    if daemonEnabled { lines += ["", "[daemon]", "enabled = true"] }
     for popup in popups {
       lines.append("")
       lines.append("[[popup]]")

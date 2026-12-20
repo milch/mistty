@@ -1,0 +1,200 @@
+import Darwin
+@testable import Mistty
+import MisttyShared
+import XCTest
+import os
+
+final class DaemonLaunchTests: XCTestCase {
+    private static var helper: URL {
+        Bundle(for: DaemonFixture.self).bundleURL.deletingLastPathComponent().appendingPathComponent("misttyd")
+    }
+
+    private func fixture() throws -> String {
+        let root = "/private/tmp/mistty-\(UUID())"
+        try FileManager.default.createDirectory(atPath: root, withIntermediateDirectories: false,
+                                                attributes: [.posixPermissions: 0o700])
+        let helper = Self.helper
+        addTeardownBlock {
+            let launcher = DaemonLauncher(fixtureRoot: root, helper: helper)
+            if let status = try? launcher.status() { try? launcher.stop(status) }
+            try FileManager.default.removeItem(atPath: root)
+        }
+        return root
+    }
+
+    @discardableResult
+    private func cli(_ root: String, _ args: [String], success: Bool = true) throws -> String {
+        let process = Process()
+        process.executableURL = Bundle(for: DaemonFixture.self).bundleURL
+            .deletingLastPathComponent().appendingPathComponent("MisttyCLI")
+        process.environment = ["MISTTY_FIXTURE_ROOT": root]
+        if args.first == "agent" {
+            process.environment?["MISTTY_SOCKET"] = DaemonPaths(fixtureRoot: root).cli
+            process.environment?["MISTTY_PANE_ID"] = "1"
+            process.environment?["MISTTY_PANE_INSTANCE"] = UUID().uuidString
+        }
+        process.arguments = args
+        let pipe = Pipe()
+        process.standardOutput = pipe
+        process.standardError = pipe
+        try process.run()
+        let watchdog = DispatchWorkItem {
+            if process.isRunning { kill(process.processIdentifier, SIGKILL) }
+        }
+        DispatchQueue.global().asyncAfter(deadline: .now() + 15, execute: watchdog)
+        defer { watchdog.cancel() }
+        let output = try pipe.fileHandleForReading.readToEnd() ?? Data()
+        process.waitUntilExit()
+        XCTAssertEqual(process.terminationStatus == 0, success, "\(args.prefix(2))")
+        return String(decoding: output, as: UTF8.self)
+    }
+
+    func testRaceRecoveryAndVariantIsolation() async throws {
+        let root = try fixture()
+        let dev = DaemonPaths(fixtureRoot: root, dev: true)
+        let release = DaemonPaths(fixtureRoot: root)
+        XCTAssertNotEqual(dev.cli, release.cli)
+        let config = URL(filePath: root).appendingPathComponent(".config/mistty/config.toml")
+        try FileManager.default.createDirectory(at: config.deletingLastPathComponent(), withIntermediateDirectories: true)
+        try "[daemon]\nenabled = true".write(to: config, atomically: true, encoding: .utf8)
+        XCTAssertTrue(try MisttyConfig.loadThrowing(from: config).daemonEnabled)
+        XCTAssertFalse(MisttyConfig.default.daemonEnabled)
+        try cli(root, ["agent", "register", "claude", "1"], success: false)
+        try cli(root, ["daemon", "status"], success: false)
+        let missing = try cli(root, ["pane", "active"], success: false)
+        XCTAssertTrue(missing.contains("daemon start"))
+        XCTAssertFalse(FileManager.default.fileExists(atPath: release.lock))
+        try cli(root, ["daemon", "start", "--fresh", "--restore"], success: false)
+        XCTAssertFalse(FileManager.default.fileExists(atPath: release.lock))
+        let launcher = DaemonLauncher(fixtureRoot: root, helper: Self.helper)
+        let startedPIDs = try await withThrowingTaskGroup(of: pid_t.self) { group in
+            for _ in 0..<8 {
+                group.addTask {
+                    let welcome = try await launcher.connectOrStart(.CLI)
+                    XCTAssertNil(welcome.attachment)
+                    let status = try launcher.status()
+                    XCTAssertEqual(welcome.epoch, status.epoch)
+                    return status.pid
+                }
+            }
+            var result = Set<pid_t>()
+            for try await pid in group { result.insert(pid) }
+            return result
+        }
+        XCTAssertEqual(startedPIDs.count, 1)
+        try cli(root, ["window", "create"])
+        try cli(root, ["daemon", "stop"], success: false)
+        try cli(root, ["session", "create"])
+        let before = try launcher.status()
+        XCTAssertEqual(before.panes, 1)
+        XCTAssertEqual(getsid(before.pid), before.pid)
+        try " ".write(to: config, atomically: true, encoding: .utf8)
+        try cli(root, ["daemon", "start", "--fresh"])
+        let unconfirmed = try cli(root, ["daemon", "stop"], success: false)
+        XCTAssertTrue(unconfirmed.contains("1 pane"))
+        XCTAssertEqual(try launcher.status().epoch, before.epoch)
+        try cli(root, ["window", "create"])
+        XCTAssertEqual(try launcher.status().panes, 1)
+        XCTAssertThrowsError(try launcher.stop(before)) {
+            XCTAssertEqual($0 as? Handshake.Failure, .changed)
+        }
+        try cli(root, ["session", "create"])
+        XCTAssertThrowsError(try launcher.stop(before))
+        XCTAssertEqual(try launcher.status().panes, 2)
+        let saved = try Data(contentsOf: URL(filePath: release.recovery))
+        XCTAssertEqual(kill(before.pid, SIGKILL), 0)
+        let end = DispatchTime.now() + 3
+        while kill(before.pid, 0) == 0 && DispatchTime.now() < end { usleep(10_000) }
+        XCTAssertTrue(try cli(root, ["daemon", "start"], success: false).contains("--restore"))
+        XCTAssertEqual(try Data(contentsOf: URL(filePath: release.recovery)), saved)
+        try cli(root, ["daemon", "start", "--restore"])
+        XCTAssertNotEqual(try launcher.status().epoch, before.epoch)
+        XCTAssertEqual(try launcher.status().panes, 2)
+        try cli(root, ["daemon", "stop", "--yes"])
+        let empty = try JSONDecoder().decode(WorkspaceSnapshot.self, from: Data(contentsOf: URL(filePath: release.recovery)))
+        XCTAssertTrue(empty.windows.isEmpty)
+    }
+
+    func testGUIImportsOnlyOnFirstInitialization() async throws {
+        let root = try fixture()
+        let paths = DaemonPaths(fixtureRoot: root)
+        let reads = OSAllocatedUnfairLock(initialState: 0)
+        let launcher = DaemonLauncher(fixtureRoot: root, helper: Self.helper, role: .gui) {
+            reads.withLock { $0 += 1 }
+            let window = WindowSnapshot(id: 99, sessions: [], activeSessionID: nil)
+            return try JSONEncoder().encode(WorkspaceSnapshot(version: 2, windows: [window], activeWindowID: 99))
+        }
+        let welcome = try await launcher.connectOrStart(.GUI)
+        XCTAssertNotNil(welcome.attachment)
+        let socket = try XCTUnwrap(launcher.takeConnection())
+        XCTAssertNil(launcher.takeConnection())
+        XCTAssertEqual(try launcher.status().epoch, welcome.epoch)
+        XCTAssertTrue(try cli(root, ["window", "list"]).contains("99"))
+        try cli(root, ["daemon", "status"])
+        do {
+            _ = try await launcher.connectOrStart(.GUI)
+            XCTFail("Second GUI attached")
+        } catch Handshake.Failure.busy {}
+        try socket.close()
+        let status = try launcher.status()
+        try launcher.stop(status)
+        let end = DispatchTime.now() + 3
+        while kill(status.pid, 0) == 0 && DispatchTime.now() < end { usleep(10_000) }
+        let restarted = try await launcher.connectOrStart(.GUI)
+        XCTAssertNotEqual(restarted.epoch, welcome.epoch)
+        XCTAssertEqual(reads.withLock { $0 }, 1)
+        XCTAssertFalse(try cli(root, ["window", "list"]).contains("99"))
+        XCTAssertThrowsError(try SocketOwner.acquire(paths: paths))
+    }
+
+    func testOversizedImportLeavesNoWorkspace() async throws {
+        let root = try fixture()
+        let paths = DaemonPaths(fixtureRoot: root)
+        let launcher = DaemonLauncher(fixtureRoot: root, helper: Self.helper, role: .gui) {
+            Data(count: Int(MisttyIPC.maxMessageSize) + 1)
+        }
+        do {
+            _ = try await launcher.connectOrStart(.GUI)
+            XCTFail("Accepted oversized import")
+        } catch Startup.invalid {}
+        XCTAssertFalse(FileManager.default.fileExists(atPath: paths.recovery))
+        XCTAssertThrowsError(try launcher.status())
+    }
+
+    @MainActor
+    func testDirectListenerExcludesOtherOwnersAndRestarts() async throws {
+        let paths = DaemonPaths(fixtureRoot: try fixture())
+        let listener = IPCListener(service: MisttyIPCService(windowsStore: WindowsStore()))
+        for _ in 0..<2 {
+            try listener.start(owner: SocketOwner.acquire(paths: paths))
+            XCTAssertThrowsError(try SocketOwner.acquire(paths: paths))
+            let launcher = DaemonLauncher(fixtureRoot: paths.directory, helper: Self.helper)
+            do {
+                _ = try await launcher.connectOrStart(.fresh)
+                XCTFail("Daemon replaced direct owner")
+            } catch Startup.direct {}
+            XCTAssertFalse(FileManager.default.fileExists(atPath: paths.recovery))
+            let fd = UnixSocket.connect(path: paths.cli)
+            XCTAssertGreaterThanOrEqual(fd, 0)
+            close(fd)
+            listener.stop()
+        }
+    }
+
+    func testFailedStopKeepsJobsAvailable() async throws {
+        let root = try fixture()
+        let launcher = DaemonLauncher(fixtureRoot: root, helper: Self.helper)
+        _ = try await launcher.connectOrStart(.CLI)
+        try cli(root, ["window", "create"])
+        try cli(root, ["session", "create"])
+        let status = try launcher.status()
+        let path = DaemonPaths(fixtureRoot: root).recovery
+        XCTAssertEqual(chmod(path, 0o644), 0)
+        defer { _ = chmod(path, 0o600) }
+        XCTAssertThrowsError(try launcher.stop(status)) {
+            XCTAssertEqual($0 as? Handshake.Failure, .shutdownFailed)
+        }
+        XCTAssertEqual(try launcher.status().panes, 1)
+        XCTAssertTrue(try cli(root, ["pane", "active"]).contains(status.epoch.uuidString))
+    }
+}

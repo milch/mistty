@@ -41,15 +41,21 @@ final class IPCClient {
             return
         }
 
+        let code = errno
+        guard !DaemonMode.enabled, ProcessInfo.processInfo.environment[MisttyIPC.socketPathEnvVar] == nil,
+              !FileManager.default.fileExists(atPath: DaemonPaths.client.gui),
+              code == ENOENT || code == ECONNREFUSED else {
+            throw IPCClientError.connectionFailed("Mistty is unavailable. Use mistty-cli daemon start to start a daemon.")
+        }
         #if DEBUG
-        if ProcessInfo.processInfo.environment["MISTTY_TEST_NO_LAUNCH"] == "1" {
+        if DaemonMode.fixtureRoot != nil || ProcessInfo.processInfo.environment["MISTTY_TEST_NO_LAUNCH"] == "1" {
             throw IPCClientError.connectionFailed("Fixture is unavailable")
         }
         #endif
         let launchProcess = Process()
         launchProcess.executableURL = URL(fileURLWithPath: "/usr/bin/open")
-        launchProcess.arguments = ["-a", "Mistty"]
-        try? launchProcess.run()
+        launchProcess.arguments = DaemonMode.bundle.map { [$0.path] } ?? ["-a", "Mistty"]
+        try launchProcess.run()
         launchProcess.waitUntilExit()
 
         // Total worst-case wait: ~3.1s. Print a single notice on the first

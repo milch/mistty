@@ -9,6 +9,8 @@ public struct DaemonPaths: Sendable {
 
     public static var server: Self { Self(cli: MisttyIPC.serverSocketPath) }
 
+    package static var client: Self { Self(cli: MisttyIPC.socketPath) }
+
     private init(cli: String) {
         self.cli = cli
         directory = (cli as NSString).deletingLastPathComponent

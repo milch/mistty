@@ -3,11 +3,12 @@ import Foundation
 import MisttyShared
 
 @main
-struct MisttyCLI: ParsableCommand {
+struct MisttyCLI: AsyncParsableCommand {
     static let configuration = CommandConfiguration(
         commandName: "mistty-cli",
         abstract: "Control Mistty terminal emulator",
         subcommands: [
+            DaemonCommand.self,
             SessionCommand.self,
             TabCommand.self,
             PaneCommand.self,

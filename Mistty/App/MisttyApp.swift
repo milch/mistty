@@ -7,6 +7,18 @@ import SwiftUI
 @main
 @MainActor
 enum MisttyMain {
+  private(set) static var directOwner: SocketOwner?
+
+  static func reportListenerFailure(_ error: Error) {
+    let alert = NSAlert()
+    alert.messageText = "Mistty CLI is unavailable"
+    alert.informativeText = """
+      Could not safely use \(DaemonPaths.server.cli). \(error.localizedDescription)
+      Quit any other instance and check the socket directory permissions before relaunching. An old socket may need manual removal after verifying the previous app has stopped.
+      """
+    alert.runModal()
+  }
+
   static func main() {
     if CommandLine.arguments.contains("--daemon-proof") {
       #if DEBUG
@@ -15,6 +27,39 @@ enum MisttyMain {
       #else
         exit(EX_USAGE)
       #endif
+    }
+    #if DEBUG
+      let fixture = Bundle.main.bundleIdentifier?.hasPrefix("com.mistty.fixture.") == true
+      if fixture || DaemonMode.fixtureRoot != nil {
+        guard fixture, let root = DaemonMode.fixtureRoot,
+          Bundle.main.bundleURL.path.hasPrefix(root + "/")
+        else { exit(EX_USAGE) }
+        AppDelegate.runDaemon()
+        return
+      }
+    #endif
+    if DaemonMode.enabled {
+      _ = NSApplication.shared
+      let alert = NSAlert()
+      alert.messageText = "Daemon windows are in development"
+      alert.informativeText = "Use mistty-cli for headless sessions. To use direct windows, disable daemon mode after ending any daemon sessions."
+      alert.runModal()
+      return
+    }
+    do {
+      directOwner = try SocketOwner.acquire(paths: .server)
+    } catch {
+      _ = NSApplication.shared
+      reportListenerFailure(error)
+      let existing = UnixSocket.connect(path: DaemonPaths.server.cli, nonBlocking: true)
+      if existing >= 0 {
+        close(existing)
+        return
+      }
+      if (error as? POSIXError)?.code.rawValue == EWOULDBLOCK
+        || FileManager.default.fileExists(atPath: DaemonPaths.server.gui) {
+        return
+      }
     }
     MisttyApp.main()
   }
@@ -82,11 +127,12 @@ struct MisttyApp: App {
         windowsStore: windowsStore, commandRouter: commandRouter, configStore: configStore)
         .applyTopSafeArea(style: configStore.config.ui.titleBarStyle)
         .onAppear {
-          if ipcListener == nil {
+          if ipcListener == nil, let owner = MisttyMain.directOwner {
             let service = MisttyIPCService(windowsStore: windowsStore)
             let listener = IPCListener(service: service)
-            listener.start()
             ipcListener = listener
+            do { try listener.start(owner: owner) }
+            catch { MisttyMain.reportListenerFailure(error) }
           }
           applyTitleBarStyleToWindows()
         }

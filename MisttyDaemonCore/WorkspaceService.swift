@@ -3,6 +3,7 @@ import MisttyShared
 
 package actor WorkspaceService {
     private let model: WorkspaceModel
+    private(set) var stopping = false
     private var checkpoint: CheckpointStore?
     private var lastSaved: WorkspaceSnapshot?
     private var pendingExits: Set<PaneIdentity> = []
@@ -74,7 +75,23 @@ package actor WorkspaceService {
         return decision
     }
 
+    func manage(stop: DaemonStatus?) throws(Handshake.Failure) -> DaemonStatus {
+        let current = DaemonStatus(epoch: epoch, revision: revision, windows: state.windows.count,
+                                   panes: state.panes.count, pid: getpid())
+        guard !stopping else { throw .shutdownFailed }
+        guard let stop else { return current }
+        guard current == stop else { throw .changed }
+        guard let checkpoint else { throw .shutdownFailed }
+        do { try checkpoint.save(.empty) }
+        catch { throw .shutdownFailed }
+        stopping = true
+        metadataTask?.cancel()
+        for pane in state.panes { registry.close(pane.identity) }
+        return current
+    }
+
     private func flushMetadata() {
+        guard !stopping else { return }
         for pane in pendingExits { closeExitedPane(pane) }
         guard let checkpoint, !state.tabs.isEmpty, pendingExits.isEmpty else { return }
         do {
@@ -185,11 +202,13 @@ package actor WorkspaceService {
     package var revision: UInt64 { model.revision }
 
     package func execute(_ request: WorkspaceRequest) throws -> WorkspaceChange {
-        try model.execute(request, capture: capture) { try prepare(request.command, from: $0, to: $1) }
+        guard !stopping else { throw WorkspaceError.invalidOperation }
+        return try model.execute(request, capture: capture) { try prepare(request.command, from: $0, to: $1) }
     }
 
     package func generated(_ command: WorkspaceCommand) throws -> WorkspaceChange {
-        try model.generated(command, capture: capture) { try prepare(command, from: $0, to: $1) }
+        guard !stopping else { throw WorkspaceError.invalidOperation }
+        return try model.generated(command, capture: capture) { try prepare(command, from: $0, to: $1) }
     }
 
     package func update(_ pane: PaneIdentity, _ event: WorkspacePaneUpdate) throws -> WorkspaceChange {

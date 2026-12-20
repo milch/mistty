@@ -38,9 +38,10 @@ public final class AttachmentServer: Sendable {
         self.session = session
     }
 
-    public func run() throws -> Never {
-        let commands = try owner.listen(gui: false)
+    public func run(ready: () -> Void = {}) throws -> Never {
         let gui = try owner.listen(gui: true)
+        let commands = try owner.listen(gui: false)
+        ready()
         Thread.detachNewThread { [self] in acceptClients(commands, serve: cli) }
         acceptClients(gui, serve: negotiate)
     }
@@ -82,6 +83,21 @@ public final class AttachmentServer: Sendable {
                 handshake.revoke(id)
                 if let workspace { Task { await workspace.detached(id) } }
             }
+        }
+        if let workspace, hello.role == .probe, case .success = result {
+            let done = DispatchSemaphore(value: 0)
+            Task {
+                defer { done.signal() }
+                var reply = Handshake.Reply(result)
+                do { reply.status = try await workspace.manage(stop: hello.stop) }
+                catch { reply = Handshake.Reply(.failure(error as? Handshake.Failure ?? .shutdownFailed)) }
+                if let data = try? JSONEncoder().encode(reply) {
+                    UnixSocket.sendFrame(fd: fd, payload: data)
+                }
+                if hello.stop != nil && reply.status != nil { exit(EXIT_SUCCESS) }
+            }
+            done.wait()
+            return
         }
         guard let response = try? JSONEncoder().encode(Handshake.Reply(result)),
               UnixSocket.sendFrame(fd: fd, payload: response),

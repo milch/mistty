@@ -147,7 +147,10 @@ bundle: build
     rm -rf "$APP"
     mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources"
     cp .build/debug/Mistty "$APP/Contents/MacOS/Mistty"
-    swift build --target MisttyCLI
+    swift build -c debug --product MisttyCLI
+    swift build -c debug --product misttyd
+    cp .build/debug/misttyd "$APP/Contents/MacOS/misttyd"
+    codesign -s - -f "$APP/Contents/MacOS/misttyd"
     cp .build/debug/MisttyCLI "$APP/Contents/MacOS/mistty-cli"
     cp Mistty/Resources/Fonts/SymbolsNerdFontMono-Regular.ttf "$APP/Contents/Resources/"
     cp Mistty/Resources/Info.plist "$APP/Contents/"
@@ -184,7 +187,10 @@ bundle-release: build-release
     rm -rf "$APP"
     mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources"
     cp .build/release/Mistty "$APP/Contents/MacOS/Mistty"
-    swift build --target MisttyCLI -c release
+    swift build -c release --product MisttyCLI
+    swift build -c release --product misttyd
+    cp .build/release/misttyd "$APP/Contents/MacOS/misttyd"
+    codesign -s - -f "$APP/Contents/MacOS/misttyd"
     cp .build/release/MisttyCLI "$APP/Contents/MacOS/mistty-cli"
     cp Mistty/Resources/Fonts/SymbolsNerdFontMono-Regular.ttf "$APP/Contents/Resources/"
     cp Mistty/Resources/Info.plist "$APP/Contents/"

@@ -42,6 +42,7 @@ private extension CLIRequest {
 
 private extension WorkspaceService {
     func handleCLI(_ request: CLIRequest) async throws -> Data {
+        guard !stopping else { throw WorkspaceError.invalidOperation }
         let encoder = JSONEncoder()
         if request.method == "getStateSnapshot" {
             encoder.outputFormatting = [.prettyPrinted, .sortedKeys]

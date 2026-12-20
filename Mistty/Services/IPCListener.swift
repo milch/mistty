@@ -6,8 +6,7 @@ import os
 
 /// Thread-safe state shared between the main thread and the accept loop.
 private struct ListenerState: Sendable {
-  var serverFD: Int32 = -1
-  var running = false
+  var listener: SocketOwner.Listener?
 }
 
 /// Unix domain socket IPC listener. The app binds to a socket and accepts
@@ -29,66 +28,9 @@ final class IPCListener {
     self.service = service
   }
 
-  func start() {
-    let path = MisttyIPC.serverSocketPath
-
-    // Ensure parent directory exists with 0700 permissions. createDirectory
-    // only applies the attributes when it creates the directory, so also
-    // re-assert 0700 on every start — a perms drift on an existing dir
-    // would otherwise silently expose the socket (which grants keystroke
-    // injection and screen reads to anyone who can connect).
-    let dir = (path as NSString).deletingLastPathComponent
-    try? FileManager.default.createDirectory(
-      atPath: dir, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
-    try? FileManager.default.setAttributes(
-      [.posixPermissions: 0o700], ofItemAtPath: dir)
-
-    // Unconditionally unlink any stale socket
-    unlink(path)
-
-    // Create socket
-    let fd = socket(AF_UNIX, SOCK_STREAM, 0)
-    guard fd >= 0 else {
-      print("Warning: failed to create IPC socket: \(String(cString: strerror(errno)))")
-      return
-    }
-
-    // Bind
-    guard var addr = UnixSocket.makeSockaddr(path: path) else {
-      print("Warning: socket path too long")
-      Darwin.close(fd)
-      return
-    }
-
-    let bindResult = withUnsafePointer(to: &addr) { ptr in
-      ptr.withMemoryRebound(to: sockaddr.self, capacity: 1) { sockPtr in
-        Darwin.bind(fd, sockPtr, socklen_t(MemoryLayout<sockaddr_un>.size))
-      }
-    }
-    guard bindResult == 0 else {
-      print("Warning: failed to bind IPC socket: \(String(cString: strerror(errno)))")
-      Darwin.close(fd)
-      return
-    }
-
-    // The socket file's mode is umask-dependent after bind (usually
-    // world-connectable if the parent dir were ever traversable). Clamp it
-    // to owner-only as a second layer behind the directory perms.
-    chmod(path, 0o600)
-
-    // Listen
-    guard Darwin.listen(fd, 5) == 0 else {
-      print("Warning: failed to listen on IPC socket: \(String(cString: strerror(errno)))")
-      Darwin.close(fd)
-      return
-    }
-
-    // Publish state atomically before launching accept loop
-    state.withLock { s in
-      s.serverFD = fd
-      s.running = true
-    }
-
+  func start(owner: SocketOwner) throws {
+    let listener = try owner.listen(gui: false)
+    state.withLock { $0.listener = listener }
     let service = self.service
     queue.async { [state] in
       IPCListener.acceptLoop(state: state, service: service)
@@ -96,15 +38,7 @@ final class IPCListener {
   }
 
   func stop() {
-    let fd = state.withLock { s -> Int32 in
-      s.running = false
-      let fd = s.serverFD
-      s.serverFD = -1
-      return fd
-    }
-    // Closing the fd unblocks the accept() call in the background thread
-    if fd >= 0 { Darwin.close(fd) }
-    unlink(MisttyIPC.serverSocketPath)
+    state.withLock { $0.listener = nil }
   }
 
   // MARK: - Accept Loop
@@ -113,13 +47,13 @@ final class IPCListener {
     state: OSAllocatedUnfairLock<ListenerState>, service: MisttyIPCService
   ) {
     while true {
-      let fd = state.withLock { $0.running ? $0.serverFD : -1 }
+      let fd = state.withLock { $0.listener?.fileDescriptor ?? -1 }
       guard fd >= 0 else { break }
 
       let clientFD = Darwin.accept(fd, nil, nil)
       guard clientFD >= 0 else {
         // Check if we were stopped (fd closed)
-        let stillRunning = state.withLock { $0.running }
+        let stillRunning = state.withLock { $0.listener != nil }
         if !stillRunning { break }
         continue
       }
@@ -130,7 +64,8 @@ final class IPCListener {
       // permissions drift.
       var peerUID: uid_t = 0
       var peerGID: gid_t = 0
-      guard getpeereid(clientFD, &peerUID, &peerGID) == 0, peerUID == getuid() else {
+      guard getpeereid(clientFD, &peerUID, &peerGID) == 0, peerUID == getuid(),
+        fcntl(clientFD, F_SETFD, FD_CLOEXEC) == 0 else {
         Darwin.close(clientFD)
         continue
       }
