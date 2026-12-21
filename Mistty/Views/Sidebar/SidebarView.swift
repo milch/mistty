@@ -373,11 +373,6 @@ struct SidebarTabRow: View {
     dropTracker.hoveredTabID == tab.id ? dropTracker.position : nil
   }
 
-  private var agentStatus: AgentStatus? {
-    let statuses = Set(tab.panes.compactMap { $0.attention.status })
-    return [AgentStatus.needsInput, .working, .done, .idle].first { statuses.contains($0) }
-  }
-
   private var unreadTint: Color? {
     switch tab.unreadReason {
     case .completed: .completionTint(colorScheme)
@@ -426,7 +421,7 @@ struct SidebarTabRow: View {
           .help("Zoomed pane")
       }
       Spacer()
-      if let agentStatus {
+      if let agentStatus = tab.sidebarAgentStatus {
         AgentStatusIndicator(agentStatus).padding(.trailing, 4)
       }
     }

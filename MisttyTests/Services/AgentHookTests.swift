@@ -255,7 +255,7 @@ final class AgentHookTests: XCTestCase {
       restored.registerRestoredWindow(window)
       let panes = window.sessions[0].tabs[0].panes
       let service = MisttyIPCService(windowsStore: restored)
-      XCTAssertEqual(restored.attentionCounts.completed, 2)
+      XCTAssertEqual(restored.attentionCounts, AttentionCounts(completed: 1, idle: 1, pending: 1))
       XCTAssertEqual(restored.attentionRows.map(\.id), [panes[1].id])
       XCTAssertEqual(restored.attentionRows.first?.reason, .completed)
 

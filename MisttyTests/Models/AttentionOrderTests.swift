@@ -24,7 +24,7 @@ final class AttentionOrderTests: XCTestCase {
     XCTAssertEqual(store.attentionReview, .focus(c.id))
     store.record(.agent("claude", .working), paneID: c.id, viewed: false)
     XCTAssertEqual(store.attentionReview, .none)
-    XCTAssertEqual(store.attentionCounts.completed, 1)
+    XCTAssertEqual(store.attentionCounts, AttentionCounts(running: 2, idle: 1))
   }
 
   func testGlobalCountsIncludeReviewedAgentsAndExcludeLegacyBell() {
@@ -48,7 +48,7 @@ final class AttentionOrderTests: XCTestCase {
     store.record(.agent("codex", .needsInput), paneID: waiting.id, viewed: false)
     store.record(.review, paneID: done.id, viewed: true)
 
-    XCTAssertEqual(store.attentionCounts, AttentionCounts(waiting: 1, running: 1, completed: 1, pending: 1))
+    XCTAssertEqual(store.attentionCounts, AttentionCounts(waiting: 1, running: 1, idle: 1, pending: 1))
     XCTAssertEqual(store.attentionRows.map(\.id), [waiting.id])
     XCTAssertTrue(first.hasUnread)
     first.hasBell = false
@@ -70,7 +70,7 @@ final class AttentionOrderTests: XCTestCase {
     store.record(.agent("claude", .done), paneID: pane.id, viewed: false)
     XCTAssertEqual(store.attentionCounts, AttentionCounts(completed: 1, pending: 1))
     store.record(.review, paneID: pane.id, viewed: true)
-    XCTAssertEqual(store.attentionCounts, AttentionCounts(completed: 1))
+    XCTAssertEqual(store.attentionCounts, AttentionCounts(idle: 1))
     store.record(.agent("claude", .idle), paneID: pane.id, viewed: true)
     XCTAssertEqual(store.attentionCounts, AttentionCounts(idle: 1))
     XCTAssertEqual(store.attentionCounts.tracked, 1)
@@ -121,7 +121,34 @@ final class AttentionOrderTests: XCTestCase {
     XCTAssertEqual(store.attentionRows.first?.reason, .notification)
     XCTAssertEqual(tab.unreadReason, .notification)
     XCTAssertEqual(store.attentionRows.first?.status, .done)
+    XCTAssertNil(tab.sidebarAgentStatus)
     XCTAssertTrue(tab.hasUnread)
+  }
+
+  func testCompletionCheckmarkClearsAfterReviewingEachSplit() throws {
+    let store = WindowsStore()
+    let tab = store.createWindow().createSession(name: "Test", directory: URL(fileURLWithPath: "/tmp")).tabs[0]
+    let first = try XCTUnwrap(tab.activePane)
+    tab.splitActivePane(direction: .horizontal)
+    let second = try XCTUnwrap(tab.activePane)
+    store.record(.agent("codex", .done), paneID: first.id, viewed: false)
+    store.record(.agent("claude", .done), paneID: second.id, viewed: false)
+    XCTAssertEqual(tab.sidebarAgentStatus, .done)
+
+    store.record(.review, paneID: first.id, viewed: true)
+    XCTAssertEqual(tab.sidebarAgentStatus, .done)
+    XCTAssertEqual(store.attentionCounts, AttentionCounts(completed: 1, idle: 1, pending: 1))
+    store.record(.review, paneID: second.id, viewed: true)
+    XCTAssertNil(tab.sidebarAgentStatus)
+    XCTAssertEqual(store.attentionCounts, AttentionCounts(idle: 2))
+
+    store.record(.agent("codex", .working), paneID: first.id, viewed: true)
+    XCTAssertEqual(tab.sidebarAgentStatus, .working)
+    store.record(.agent("codex", .done), paneID: first.id, viewed: true)
+    XCTAssertNil(tab.sidebarAgentStatus)
+    store.record(.agent("codex", .working), paneID: first.id, viewed: false)
+    store.record(.agent("codex", .done), paneID: first.id, viewed: false)
+    XCTAssertEqual(tab.sidebarAgentStatus, .done)
   }
 
   func testWaitingSplitTakesPriorityOverUnreadCompletion() {
