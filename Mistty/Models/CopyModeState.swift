@@ -8,7 +8,13 @@ struct CopyModeState {
 
   // Sub-mode
   var subMode: CopySubMode = .normal
-  var anchor: (row: Int, col: Int)?
+  var anchor: (row: Int, col: Int)? {
+    didSet {
+      if anchor == nil { agentSelection = nil }
+    }
+  }
+  var agentSelection: AgentSelection?
+  var selectionRows: Range<Int> { agentSelection?.viewport ?? 0..<rows }
 
   // Search
   var searchQuery: String = ""
@@ -41,6 +47,8 @@ struct CopyModeState {
     let before: String?
     var retryRows: Int?
     var remainingJumpPages = 0
+    var selectionFrame: [String]?
+    var remainingRows = 0
     var keys: [(key: Character, code: UInt16, modifiers: NSEvent.ModifierFlags)] = []
   }
   var pendingRedraw: PendingRedraw?
@@ -81,16 +89,8 @@ struct CopyModeState {
     desiredCol = desiredColumn
     cursorCol = clampCol(desiredColumn)
     let targetRow = cursorRow + delta
-    if targetRow < 0 {
-      cursorRow = 0
-      return targetRow  // negative = scroll up
-    } else if targetRow >= rows {
-      cursorRow = rows - 1
-      return targetRow - (rows - 1)  // positive = scroll down
-    } else {
-      cursorRow = targetRow
-      return 0
-    }
+    cursorRow = min(max(targetRow, selectionRows.lowerBound), selectionRows.upperBound - 1)
+    return targetRow - cursorRow
   }
 
   private mutating func moveLeft() { cursorCol = max(0, cursorCol - 1) }
@@ -318,11 +318,13 @@ struct CopyModeState {
 
     // Search
     case "/":
+      anchor = nil
       subMode = .searchForward
       searchDirection = .forward
       searchQuery = ""
       return [.startSearch]
     case "?":
+      anchor = nil
       subMode = .searchReverse
       searchDirection = .reverse
       searchQuery = ""

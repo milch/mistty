@@ -179,7 +179,7 @@ final class CopyModeControllerTests: XCTestCase {
     XCTAssertNil(state.pendingRedraw)
   }
 
-  func testCountedGAndVisualJumpsStayLocalAndNativeJumpsUseScrollback() {
+  func testCountedGStaysLocalAndVisualJumpsWaitForAgentRedraw() {
     let fake = agentViewport()
     var state = CopyModeState(rows: 6, cols: 40)
     press("3", &state, fake)
@@ -188,6 +188,8 @@ final class CopyModeControllerTests: XCTestCase {
     press("V", &state, fake)
     press("g", &state, fake)
     press("g", &state, fake)
+    XCTAssertEqual(fake.scrollReports, [-1])
+    _ = controller.finishRedraw(state: &state, config: config, reader: fake)
     XCTAssertEqual(controller.yankText(state, reader: fake), "newest\nanswer\ntext")
     press("V", &state, fake)
     fake.scrollbarState = ScrollbarState(total: 50, offset: 10, len: 6)
@@ -196,7 +198,7 @@ final class CopyModeControllerTests: XCTestCase {
     XCTAssertEqual(fake.scrollbarState.offset, 0)
     press("G", &state, fake)
     XCTAssertEqual(fake.scrollbarState.offset, 44)
-    XCTAssertTrue(fake.scrollReports.isEmpty)
+    XCTAssertEqual(fake.scrollReports, [-1])
   }
 
   func testEdgeMotionWaitsForRedrawBeforeSelectingOlderReply() {
@@ -216,7 +218,71 @@ final class CopyModeControllerTests: XCTestCase {
     XCTAssertEqual(controller.yankText(state, reader: fake), "old")
     XCTAssertEqual(fake.scrollbarState.offset, 0)
     press("k", &state, fake)
-    XCTAssertEqual(fake.scrollReports, [-1], "An app redraw would overwrite the selected rows")
+    XCTAssertEqual(fake.scrollReports, [-1, -1])
+    fake.rows = ["earlier", "old", "answer", "text", "", "draft"]
+    _ = controller.finishRedraw(state: &state, config: config, reader: fake)
+    XCTAssertEqual(controller.yankText(state, reader: fake), "earlier\nold")
+  }
+
+  func testVisualPagingPreservesOffscreenLinesAndReversesAroundFixedPrompt() {
+    let fake = agentViewport()
+    fake.rows = ["header", "4", "5", "6", "7", "prompt"]
+    var state = CopyModeState(rows: 6, cols: 40, cursorRow: 4)
+    press("V", &state, fake)
+    press("u", &state, fake, control: true)
+    fake.rows = ["header", "2", "3", "4", "5", "prompt"]
+    _ = controller.finishRedraw(state: &state, config: config, reader: fake)
+    fake.rows = ["header", "1", "2", "3", "4", "prompt"]
+    _ = controller.finishRedraw(state: &state, config: config, reader: fake)
+    XCTAssertEqual(fake.scrollReports, [-1, -1])
+    XCTAssertEqual(controller.yankText(state, reader: fake), "4\n5\n6\n7")
+    press("j", &state, fake)
+    fake.rows = ["header", "3", "4", "5", "6", "prompt"]
+    _ = controller.finishRedraw(state: &state, config: config, reader: fake)
+    XCTAssertEqual(fake.scrollReports.last, 1)
+    XCTAssertEqual(controller.yankText(state, reader: fake), "6\n7")
+    press("V", &state, fake)
+    press("V", &state, fake)
+    XCTAssertEqual(controller.yankText(state, reader: fake), "6")
+  }
+
+  func testVisualPagingFromPromptStartsAtLastConversationLine() {
+    let fake = agentViewport()
+    fake.rows = ["4", "5", "6", "7", "", "draft"]
+    var state = CopyModeState(rows: 6, cols: 40, cursorRow: 5)
+    press("V", &state, fake)
+    press("u", &state, fake, control: true)
+    fake.rows = ["1", "2", "3", "4", "", "draft"]
+    _ = controller.finishRedraw(state: &state, config: config, reader: fake)
+    XCTAssertEqual(controller.yankText(state, reader: fake), "4\n5\n6\n7")
+  }
+
+  func testVisualScrollKeepsSelectionAtBoundaryAndCancelsOnUnrelatedRedraw() {
+    let fake = agentViewport()
+    var state = CopyModeState(rows: 6, cols: 40, cursorRow: 0)
+    press("V", &state, fake)
+    press("k", &state, fake)
+    _ = controller.finishRedraw(state: &state, config: config, reader: fake)
+    XCTAssertEqual(controller.yankText(state, reader: fake), "newest")
+    press("k", &state, fake)
+    fake.rows = ["new", "unrelated", "frame", "", "", "draft"]
+    _ = controller.finishRedraw(state: &state, config: config, reader: fake)
+    XCTAssertFalse(state.isSelecting)
+    XCTAssertNil(controller.yankText(state, reader: fake))
+  }
+
+  func testVisualCharacterAndBlockYankAcrossAgentRedraw() {
+    let fake = agentViewport()
+    fake.rows = ["abc", "def", "ghi", "jkl", "mno", "pqr"]
+    var state = CopyModeState(rows: 6, cols: 40, cursorRow: 0, cursorCol: 1)
+    press("v", &state, fake)
+    press("L", &state, fake)
+    press("j", &state, fake)
+    fake.rows = ["def", "ghi", "jkl", "mno", "pqr", "stu"]
+    _ = controller.finishRedraw(state: &state, config: config, reader: fake)
+    XCTAssertEqual(controller.yankText(state, reader: fake), "bc\ndef\nghi\njkl\nmno\npqr\ns")
+    press("v", &state, fake, control: true)
+    XCTAssertEqual(controller.yankText(state, reader: fake), "ab\nde\ngh\njk\nmn\npq\nst")
   }
 
   func testPagingRefreshesSearchEvenWhenRowCountIsUnchanged() {

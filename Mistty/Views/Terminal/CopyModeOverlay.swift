@@ -19,7 +19,7 @@ struct CopyModeOverlay: View {
           cellHeight: cellHeight,
           mode: state.subMode,
           lineReader: lineReader,
-          viewportRows: state.rows
+          viewportRows: state.selectionRows
         )
         .offset(x: gridOffsetX, y: gridOffsetY)
       }
@@ -128,15 +128,15 @@ struct SelectionHighlightView: View {
   let cellHeight: CGFloat
   let mode: CopySubMode
   let lineReader: ((Int) -> String?)?
-  let viewportRows: Int
+  let viewportRows: Range<Int>
 
   var body: some View {
     Canvas { context, size in
       let minRow = min(start.row, end.row)
       let maxRow = max(start.row, end.row)
       // Clamp to visible viewport
-      let visibleMin = max(minRow, 0)
-      let visibleMax = min(maxRow, viewportRows - 1)
+      let visibleMin = max(minRow, viewportRows.lowerBound)
+      let visibleMax = min(maxRow, viewportRows.upperBound - 1)
       guard visibleMin <= visibleMax else { return }
 
       switch mode {

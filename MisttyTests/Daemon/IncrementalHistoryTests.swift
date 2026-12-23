@@ -123,7 +123,28 @@ final class IncrementalHistoryTests: XCTestCase {
             metadata.attention.apply(.exit, viewed: true, sequence: 2)
             pane.project(metadata)
             XCTAssertTrue(surface.canReportAgentScroll)
-            XCTAssertTrue(try XCTUnwrap(surface.remote).feed(Data("\u{1B}[?1000l".utf8)))
+            let remote = try XCTUnwrap(surface.remote)
+            @MainActor func render(_ first: Int) {
+                let lines = (first..<(first + 22)).map { "reply \($0)" } + ["", "draft"]
+                let frame = "\u{1B}[H\u{1B}[2J" + lines.joined(separator: "\r\n")
+                XCTAssertTrue(remote.feed(Data(frame.utf8)))
+            }
+            render(2)
+            var state = CopyModeState(rows: 24, cols: 80, cursorRow: 21)
+            @MainActor func press(_ key: Character) -> CopyModeController.KeyResult {
+                controller.handleKey(key: key, keyStr: String(key), keyCode: 0, modifiers: [],
+                                     state: &state, config: config, reader: surface)
+            }
+            XCTAssertEqual(press("V"), .consume)
+            XCTAssertEqual(press("H"), .consume)
+            output.removeAll()
+            XCTAssertEqual(press("k"), .awaitRedraw)
+            XCTAssertTrue(output.starts(with: "\u{1B}[<64;".utf8))
+            render(1)
+            XCTAssertEqual(controller.finishRedraw(state: &state, config: config, reader: surface), .consume)
+            XCTAssertEqual(controller.yankText(state, reader: surface),
+                           (1...23).map { "reply \($0)" }.joined(separator: "\n"))
+            XCTAssertTrue(remote.feed(Data("\u{1B}[?1000l".utf8)))
             XCTAssertFalse(surface.canReportAgentScroll)
         }
     }

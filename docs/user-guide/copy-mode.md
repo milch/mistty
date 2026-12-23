@@ -56,7 +56,7 @@ In Codex and Claude Code, use `Ctrl-U` and `Ctrl-D` to page through the conversa
 
 When the app handles scrolling itself, it must accept mouse events. Use `gg` to jump to the oldest messages or `G` to return to the latest. Mistty pages until the screen stops changing or it reaches 256 pages. Press another key to interrupt the jump. For longer conversations, repeat the jump to continue.
 
-Bring the whole passage into view before starting a selection. In app-managed history, selection and search cover only the rows the app currently displays.
+You can extend character, line, and block selections across screens with the same scrolling keys. Mistty scrolls one wheel event at a time during selection so it can match overlapping rows and keep the text that leaves the screen. If a redraw replaces the conversation without a recognizable overlap, Mistty clears the selection. Search covers only the visible rows.
 
 After scrolling through earlier messages, press `Esc` in normal copy mode to leave and return to the prompt. Mistty scrolls back without sending `Esc` to the app. Typing, scrolling manually, or switching panes interrupts the return.
 

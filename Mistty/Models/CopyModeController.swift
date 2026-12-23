@@ -228,6 +228,30 @@ final class CopyModeController {
       let cols = reader.viewportGridSize()?.cols
     else { return nil }
 
+    if let selection = state.agentSelection, !selection.viewport.contains(anchor.row) {
+      let (top, bottom) = CopyModeYank.normalize(
+        anchor: anchor, cursor: (row: state.cursorRow, col: state.cursorCol))
+      var lines: [String] = []
+      for row in top.row...bottom.row {
+        let line = selection.viewport.contains(row)
+          ? reader.readRow(row, pointTag: GHOSTTY_POINT_VIEWPORT)
+          : selection.savedRows[row - anchor.row]
+        guard let line else { return nil }
+        switch state.subMode {
+        case .visualLine:
+          lines.append(line)
+        case .visual:
+          if row == top.row { lines.append(String(line.dropFirst(top.col))) }
+          else if row == bottom.row { lines.append(String(line.prefix(bottom.col + 1))) }
+          else { lines.append(line) }
+        case .visualBlock:
+          lines.append(blockSlice(line, from: min(top.col, bottom.col), through: max(top.col, bottom.col)))
+        default: return nil
+        }
+      }
+      return lines.joined(separator: "\n")
+    }
+
     // When the anchor scrolled out of the viewport, read in SCREEN coords and
     // shift both endpoints by the scrollback offset.
     let useScreenCoords = anchor.row < 0 || anchor.row >= state.rows
@@ -261,22 +285,23 @@ final class CopyModeController {
       var lines: [String] = []
       for row in minRow...maxRow {
         guard let line = reader.readRow(row + offset, pointTag: tag) else { continue }
-        let contentEnd = WordMotion.lastNonWhitespaceIndex(in: line)
-        guard contentEnd >= minCol else {
-          lines.append("")
-          continue
-        }
-        let rightCol = min(logicalRightCol, contentEnd)
-        let chars = Array(line)
-        let start = min(minCol, chars.count)
-        let end = min(rightCol + 1, chars.count)
-        lines.append(start < end ? String(chars[start..<end]) : "")
+        lines.append(blockSlice(line, from: minCol, through: logicalRightCol))
       }
       return lines.joined(separator: "\n")
 
     default:
       return nil
     }
+  }
+
+  private func blockSlice(_ line: String, from left: Int, through right: Int) -> String {
+    let end = min(right, WordMotion.lastNonWhitespaceIndex(in: line))
+    return String(line.prefix(end + 1).dropFirst(left))
+  }
+
+  private func selectionFrame(_ state: CopyModeState, reader: TerminalContentReading) -> [String]? {
+    let lines = (0..<state.rows).compactMap { reader.readRow($0, pointTag: GHOSTTY_POINT_VIEWPORT) }
+    return lines.count == state.rows ? lines : nil
   }
 
   // MARK: - Keystroke dispatch
@@ -288,18 +313,21 @@ final class CopyModeController {
     reader: TerminalContentReading
   ) -> Bool {
     let sb = reader.scrollbarState
-    guard sb.total <= sb.len, !state.isSelecting, state.pendingContinuation == nil,
+    guard sb.total <= sb.len, rows != 0, state.pendingContinuation == nil,
       reader.canReportAgentScroll else { return false }
     let before = reader.viewportText()
     if let previous = state.pendingRedraw {
       guard let before, let last = previous.before, before != last else { return false }
     }
-    guard reader.reportAgentScroll(rows: rows) else { return false }
+    let frame = state.isSelecting ? selectionFrame(state, reader: reader) : nil
+    if state.isSelecting && frame == nil { return false }
+    let report = state.isSelecting ? rows.signum() : rows
+    guard reader.reportAgentScroll(rows: report) else { return false }
     let reversed = rows.signum() == -state.lastAgentScroll.signum()
     state.pendingRedraw = .init(
-      before: before, retryRows: reversed && abs(rows) == 1 ? rows : nil,
-      remainingJumpPages: max(0, jumpPages - 1))
-    state.lastAgentScroll = rows
+      before: before, retryRows: reversed && abs(report) == 1 ? report : nil,
+      remainingJumpPages: max(0, jumpPages - 1), selectionFrame: frame, remainingRows: rows)
+    state.lastAgentScroll = report
     return true
   }
 
@@ -311,6 +339,34 @@ final class CopyModeController {
       if frame != before, frame == previous { return }
       previous = frame
     }
+  }
+
+  private func continueAgentSelection(
+    _ state: inout CopyModeState, pending: CopyModeState.PendingRedraw, reader: TerminalContentReading
+  ) -> Bool {
+    guard let before = pending.selectionFrame, var anchor = state.anchor else { return false }
+    let after = selectionFrame(state, reader: reader) ?? []
+    guard before != after else { return false }
+    var selection = state.agentSelection ?? AgentSelection(rows: state.rows)
+    let delta = selection.advance(
+      before: before, after: after, direction: state.lastAgentScroll.signum(), anchor: &anchor.row)
+    guard delta != 0 else {
+      state.anchor = nil
+      state.subMode = .normal
+      return false
+    }
+    state.agentSelection = selection
+    state.anchor = anchor
+    state.cursorRow = min(max(state.cursorRow, selection.viewport.lowerBound), selection.viewport.upperBound - 1)
+
+    let remaining = pending.remainingRows - delta
+    let jumping = pending.remainingJumpPages > 0
+    guard jumping ? pending.keys.isEmpty : remaining.signum() == delta.signum(),
+      startAgentScroll(&state, rows: jumping ? delta.signum() : remaining,
+                       jumpPages: pending.remainingJumpPages, reader: reader)
+    else { return false }
+    state.pendingRedraw?.keys = pending.keys
+    return true
   }
 
   func finishRedraw(
@@ -327,6 +383,9 @@ final class CopyModeController {
       reader.canReportAgentScroll, reader.viewportText() == before, reader.reportAgentScroll(rows: rows)
     {
       state.pendingRedraw?.retryRows = nil
+      return .awaitRedraw
+    }
+    if continueAgentSelection(&state, pending: pending, reader: reader) {
       return .awaitRedraw
     }
     state.pendingRedraw = nil
@@ -491,6 +550,10 @@ final class CopyModeController {
           }
         }
       }
+    }
+
+    if let bounds = state.agentSelection?.viewport {
+      state.cursorRow = min(max(state.cursorRow, bounds.lowerBound), bounds.upperBound - 1)
     }
 
     // Scrolloff: keep N rows of context visible above/below the cursor when
