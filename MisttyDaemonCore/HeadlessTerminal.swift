@@ -5,10 +5,31 @@ import MisttyShared
 enum TerminalEffect: Sendable {
     case bell
     case title(String)
-    case pwd(String)
+    case pwd(URL?)
     case notification(String, String)
     case progress(TerminalProgress?)
     case geometry(GridSize)
+
+    static func workingDirectory(_ value: String) -> TerminalEffect? {
+        if value.isEmpty { return .pwd(nil) }
+        let prefix = "kitty-shell-cwd://"
+        let path: String
+        if value.hasPrefix("/") {
+            path = value
+        } else if value.hasPrefix(prefix) {
+            let location = value.dropFirst(prefix.count)
+            guard let slash = location.firstIndex(of: "/"),
+                  ["localhost", ProcessInfo.processInfo.hostName].contains(String(location[..<slash]))
+            else { return nil }
+            path = String(location[slash...])
+        } else {
+            guard let url = URL(string: value), url.isFileURL, url.path.hasPrefix("/"),
+                  ["", "localhost", ProcessInfo.processInfo.hostName].contains(url.host ?? "")
+            else { return nil }
+            path = url.path
+        }
+        return .pwd(URL(filePath: path, directoryHint: .isDirectory))
+    }
 
     var kind: Kind {
         switch self {
@@ -101,8 +122,8 @@ public final class HeadlessTerminal {
         let pwd: GhosttyTerminalPwdChangedFn = { terminal, context in
             var value = GhosttyString()
             guard let context, ghostty_terminal_get(terminal, GHOSTTY_TERMINAL_DATA_PWD, &value) == GHOSTTY_SUCCESS,
-                  value.len < 4096 else { return }
-            Unmanaged<HeadlessTerminal>.fromOpaque(context).takeUnretainedValue().effects.append(.pwd(value.copied))
+                  value.len < 4096, let effect = TerminalEffect.workingDirectory(value.copied) else { return }
+            Unmanaged<HeadlessTerminal>.fromOpaque(context).takeUnretainedValue().effects.append(effect)
         }
         let bell: GhosttyTerminalBellFn = { _, context in
             guard let context else { return }

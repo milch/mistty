@@ -114,7 +114,7 @@ final class PaneRegistryTests: XCTestCase {
     func testWorkspaceJobs() throws {
         let checks = try DaemonFixture.workspaceProbe()
         for check in ["noExec", "noRestore", "heldInput", "once", "nonblockingClose", "parallelHangup", "epoch", "failure",
-                      "detached", "hidden", "closed", "reopened", "rollback",
+                      "detached", "popupCwd", "hidden", "closed", "reopened", "rollback",
                       "released", "reopenedShell", "command", "shellWrap", "wait", "waitResize", "dismiss", "ssh", "normalExit"] {
             XCTAssertEqual(checks[check], true, check)
         }

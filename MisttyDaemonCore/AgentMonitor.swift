@@ -125,16 +125,7 @@ final class AgentMonitor {
                     remote = process.map { ForegroundProcessResolver.remoteShellExecutables.contains($0.executable) }
                 }
                 _ = try? model.update(pane, .title(title, remoteShell: remote))
-            case .pwd(let value):
-                let directory: URL?
-                if value.isEmpty {
-                    directory = nil
-                } else if value.hasPrefix("/") {
-                    directory = URL(filePath: value, directoryHint: .isDirectory)
-                } else if let url = URL(string: value), url.isFileURL, url.path.hasPrefix("/"),
-                          ["", "localhost", ProcessInfo.processInfo.hostName].contains(url.host ?? "") {
-                    directory = URL(filePath: url.path, directoryHint: .isDirectory)
-                } else { continue }
+            case .pwd(let directory):
                 if model.state.panes.first(where: { $0.identity == pane })?.currentWorkingDirectory != directory {
                     _ = try? model.update(pane, .directory(directory))
                 }

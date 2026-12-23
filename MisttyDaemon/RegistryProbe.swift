@@ -315,10 +315,17 @@ struct RegistryProbe {
         try await until { await service.state.activeSession?.popups.isEmpty == true }
         checks["dismiss"] = await service.worker(visible.pane.identity) == nil
 
+        let project = root.appendingPathComponent("new project #1?%20", isDirectory: true)
+        try FileManager.default.createDirectory(at: project, withIntermediateDirectories: false)
+        let cwd = "kitty-shell-cwd://\(ProcessInfo.processInfo.hostName)\(project.path)"
+        let reports = "\u{1b}]7;\(cwd)\u{7}\u{1b}]7;kitty-shell-cwd://remote.invalid/tmp\u{7}\u{1b}]2;ready\u{7}"
+        try worker.apply(.output(Data(reports.utf8)))
+        try await until { await service.state.activePane?.processTitle == "ready" }
         let running = PopupDefinition(name: "run", command: "/bin/sleep 10", shellWrap: false)
         let launched = try await service.generated(.togglePopup(session: 1, definition: running)).state
         guard let live = launched.activeSession?.activePopup, let job = await service.worker(live.pane.identity)
         else { throw WorkspaceError.notFound }
+        checks["popupCwd"] = live.pane.directory.path == project.path
         try await send(.hidePopup(live.id))
         checks["hidden"] = await service.worker(live.pane.identity) === job && kill(job.pid, 0) == 0
         try FileManager.default.createDirectory(at: second, withIntermediateDirectories: false)
