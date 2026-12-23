@@ -127,8 +127,19 @@ case "$agent" in
         ;;
 esac
 
-generation=$("$cli" agent register "$agent" "$$" </dev/null 2>/dev/null) ||
-    passthrough "$@"
+registration_delays=(0)
+if [[ ( "$agent:$1" == claude:--resume || "$agent:$1" == codex:resume ) &&
+      "$2" == ????????-????-????-????-???????????? ]]; then
+    registration_delays+=(0.1 0.3 0.9)
+fi
+for delay in "${registration_delays[@]}"; do
+    [[ "$delay" == 0 ]] || /bin/sleep "$delay"
+    if generation=$("$cli" agent register "$agent" "$$" </dev/null 2>/dev/null) &&
+       [[ -n "$generation" ]]; then
+        break
+    fi
+    generation=
+done
 [[ -n "$generation" ]] || passthrough "$@"
 export MISTTY_AGENT_GENERATION=$generation MISTTY_BIN_DIR=$bin_dir MISTTY_AGENT_CLI=$cli
 if [[ "$agent" == codex ]]; then

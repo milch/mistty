@@ -309,6 +309,69 @@ final class DaemonLaunchTests: XCTestCase {
         }
     }
 
+    func testRestoredAgentsReportAttentionAfterTransientRegistrationFailure() async throws {
+        let root = try fixture()
+        let home = URL(filePath: root)
+        let contents = home.appendingPathComponent("Mistty.app/Contents")
+        let resources = contents.appendingPathComponent("Resources")
+        let integrations = URL(filePath: #filePath).deletingLastPathComponent()
+            .deletingLastPathComponent().deletingLastPathComponent().appendingPathComponent("Integrations")
+        let files = FileManager.default
+        try files.createDirectory(at: contents.appendingPathComponent("MacOS"), withIntermediateDirectories: true)
+        try files.copyItem(at: integrations, to: resources)
+        let helperCLI = Self.helper.deletingLastPathComponent().appendingPathComponent("MisttyCLI")
+        func executable(_ url: URL, _ script: String) throws {
+            try ("#!/bin/bash\n" + script).write(to: url, atomically: true, encoding: .utf8)
+            try files.setAttributes([.posixPermissions: 0o700], ofItemAtPath: url.path)
+        }
+        try executable(contents.appendingPathComponent("MacOS/mistty-cli"), """
+            if [[ $2 == register ]] && mkdir "$HOME/first-$MISTTY_PANE_ID" 2>/dev/null; then exit 1; fi
+            exec "\(helperCLI.path)" "$@"
+            """)
+        let config = home.appendingPathComponent(".config/mistty")
+        try files.createDirectory(at: config, withIntermediateDirectories: true)
+        let agents = ["codex", "claude"]
+        let panes = try agents.enumerated().map { index, name in
+            let session = AgentSessionSnapshot(agent: name, sessionID: UUID().uuidString)
+            try executable(home.appendingPathComponent(name), """
+                echo started >> "$HOME/starts-\(name)"
+                [[ "$*" == *"\(session.sessionID)"* ]] || exit 1
+                [[ "$*" == *"\(name == "codex" ? "hooks.UserPromptSubmit=" : "--plugin-dir")"* ]] || exit 1
+                printf '{"hook_event_name":"UserPromptSubmit","session_id":"\(session.sessionID)"}' |
+                    "$MISTTY_AGENT_CLI" agent hook \(name)
+                exec /bin/cat
+                """)
+            return LayoutNodeSnapshot.leaf(pane: PaneSnapshot(id: index + 1, agentSession: session))
+        }
+        let overrides = agents.map { "env = MISTTY_REAL_\($0.uppercased())=\(root)/\($0)" }
+        try overrides.joined(separator: "\n").write(to: config.appendingPathComponent("ghostty.conf"),
+                                                    atomically: true, encoding: .utf8)
+        let layout = LayoutNodeSnapshot.split(direction: .horizontal, a: panes[0], b: panes[1], ratio: 0.5)
+        let session = SessionSnapshot(id: 1, name: "fixture", directory: home, lastActivatedAt: Date(),
+                                      tabs: [TabSnapshot(id: 1, layout: layout)])
+        let window = WindowSnapshot(id: 1, sessions: [session], activeSessionID: 1)
+        let snapshot = WorkspaceSnapshot(version: 2, windows: [window], activeWindowID: 1)
+        let file = DaemonPaths(fixtureRoot: root).recovery
+        try JSONEncoder().encode(snapshot).write(to: URL(filePath: file))
+        XCTAssertEqual(chmod(file, 0o600), 0)
+        let launcher = DaemonLauncher(fixtureRoot: root, helper: Self.helper)
+        _ = try await launcher.connectOrStart(.restore)
+        let end = ContinuousClock.now + .seconds(5)
+        for (index, name) in agents.enumerated() {
+            let id = String(index + 1)
+            var pane: PaneResponse
+            repeat {
+                try await Task.sleep(for: .milliseconds(50))
+                pane = try JSONDecoder().decode(PaneResponse.self, from: Data(cli(root, ["pane", "get", id]).utf8))
+            } while pane.status != .working && ContinuousClock.now < end
+            if pane.status != .working { XCTFail(try cli(root, ["pane", "get-text", "--pane", id])) }
+            XCTAssertEqual(pane.agent, name)
+            XCTAssertEqual(pane.status, .working)
+            XCTAssertEqual(access(root + "/first-" + id, F_OK), 0)
+            XCTAssertEqual(try String(contentsOfFile: root + "/starts-" + name, encoding: .utf8), "started\n")
+        }
+    }
+
     func testRestoredAgentRegistersAfterDelayedSiblingLaunch() async throws {
         let root = try fixture()
         let home = URL(filePath: root)
