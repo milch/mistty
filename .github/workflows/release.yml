@@ -10,21 +10,39 @@ on:
         description: 'Tag name for the release (e.g. v0.1.0)'
         required: true
         type: string
+      verify_only:
+        description: Sign and notarize without publishing or updating Homebrew
+        type: boolean
+        default: false
 
 permissions:
-  contents: write
+  contents: read
 
 jobs:
   build:
     runs-on: xcode-27
     timeout-minutes: 45
+    outputs:
+      tag: ${{ steps.tag.outputs.name }}
 
     steps:
-      - name: Checkout
-        uses: actions/checkout@v4
+      - name: Resolve release tag
+        id: tag
+        env:
+          TAG: ${{ inputs.tag || github.ref_name }}
+        run: |
+          if [[ ! "$TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+            echo "::error::Expected a release tag like v0.16.2"
+            exit 1
+          fi
+          echo "name=$TAG" >> "$GITHUB_OUTPUT"
+
+      - name: Checkout release
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
+          ref: ${{ github.event_name == 'push' && github.sha || format('refs/tags/{0}', steps.tag.outputs.name) }}
           submodules: recursive
-          fetch-depth: 0
+          persist-credentials: false
 
       - name: Select Xcode
         run: sudo xcode-select -s /Applications/Xcode_27.1.app
@@ -69,32 +87,72 @@ jobs:
       - name: Build + bundle .app
         run: just bundle-release
 
-      - name: Resolve tag
-        id: tag
-        run: |
-          if [ "${{ github.event_name }}" = "workflow_dispatch" ]; then
-            echo "name=${{ inputs.tag }}" >> "$GITHUB_OUTPUT"
-          else
-            echo "name=${GITHUB_REF_NAME}" >> "$GITHUB_OUTPUT"
-          fi
+      - name: Package for signing
+        run: ditto -c -k --sequesterRsrc --keepParent build/Mistty.app "$RUNNER_TEMP/Mistty.zip"
 
-      - name: Zip .app
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: mistty-for-signing
+          path: ${{ runner.temp }}/Mistty.zip
+          compression-level: 0
+          overwrite: true
+          retention-days: 1
+          if-no-files-found: error
+
+  release:
+    needs: build
+    runs-on: xcode-27
+    environment: macos-release
+    timeout-minutes: 60
+    permissions:
+      contents: write
+    env:
+      TAG: ${{ needs.build.outputs.tag }}
+
+    steps:
+      - name: Checkout signing script
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          sparse-checkout: Packaging
+          persist-credentials: false
+
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: mistty-for-signing
+          path: build
+
+      - name: Unpack release
         run: |
-          cd build
-          ditto -c -k --sequesterRsrc --keepParent Mistty.app "Mistty-${{ steps.tag.outputs.name }}-arm64.zip"
+          ditto -x -k build/Mistty.zip build
+          test "$(plutil -extract CFBundleShortVersionString raw build/Mistty.app/Contents/Info.plist)" = "${TAG#v}"
+          test "$(plutil -extract CFBundleIdentifier raw build/Mistty.app/Contents/Info.plist)" = com.mistty.app
+
+      - name: Sign and notarize Mistty
+        timeout-minutes: 50
+        env:
+          DEVELOPER_ID_P12_BASE64: ${{ secrets.DEVELOPER_ID_P12_BASE64 }}
+          DEVELOPER_ID_P12_PASSWORD: ${{ secrets.DEVELOPER_ID_P12_PASSWORD }}
+          ASC_KEY_P8_BASE64: ${{ secrets.ASC_KEY_P8_BASE64 }}
+          ASC_KEY_ID: ${{ secrets.ASC_KEY_ID }}
+          ASC_ISSUER_ID: ${{ secrets.ASC_ISSUER_ID }}
+        run: bash Packaging/sign-release.sh
+
+      - name: Archive stapled app
+        run: ditto -c -k --sequesterRsrc --keepParent build/Mistty.app "build/Mistty-${TAG}-arm64.zip"
 
       - name: Create GitHub Release
+        if: ${{ !inputs.verify_only }}
         uses: softprops/action-gh-release@v2
         with:
-          tag_name: ${{ steps.tag.outputs.name }}
-          name: ${{ steps.tag.outputs.name }}
+          tag_name: ${{ needs.build.outputs.tag }}
+          name: ${{ needs.build.outputs.tag }}
           draft: false
           generate_release_notes: true
-          files: build/Mistty-${{ steps.tag.outputs.name }}-arm64.zip
+          files: build/Mistty-${{ needs.build.outputs.tag }}-arm64.zip
 
       - name: Update Homebrew tap
+        if: ${{ !inputs.verify_only }}
         env:
-          TAG: ${{ steps.tag.outputs.name }}
           DEPLOY_KEY: ${{ secrets.TAP_DEPLOY_KEY }}
         run: |
           set -euo pipefail
