@@ -2,7 +2,7 @@ import Foundation
 
 package enum WorkspacePaneUpdate: Sendable {
     case title(String?, remoteShell: Bool? = nil)
-    case remoteShell(Bool)
+    case foreground(remoteShell: Bool, scrollAgent: Bool)
     case directory(URL?)
     case geometry(GridSize)
     case exited(Int32)
@@ -22,7 +22,9 @@ package enum WorkspacePaneUpdate: Sendable {
         case let .title(title, remote):
             pane.processTitle = title
             if let remote { pane.remoteShell = remote }
-        case let .remoteShell(remote): pane.remoteShell = remote
+        case let .foreground(remote, scrollAgent):
+            pane.remoteShell = remote
+            pane.foregroundScrollAgent = scrollAgent
         case let .directory(directory): pane.currentWorkingDirectory = directory
         case let .exited(status): pane.exitStatus = status
         case let .geometry(size):

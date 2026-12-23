@@ -82,6 +82,7 @@ final class TerminalSurfaceView: NSView {
 
   var canReportAgentScroll: Bool {
     guard let surface, ghostty_surface_mouse_captured(surface) else { return false }
+    if isRemoteSurface { return pane?.hasForegroundScrollAgent == true }
     let pgid = foregroundPgid
     guard pgid > 0 else { return false }
     let agent: String?
@@ -92,7 +93,7 @@ final class TerminalSurfaceView: NSView {
     } else {
       agent = ForegroundProcessResolver.current(foregroundPgid: pgid)?.executable
     }
-    return agent == "codex" || agent == "claude"
+    return ForegroundProcessResolver.supportsAgentScroll(agent)
   }
 
   func reportAgentScroll(rows: Int) -> Bool {

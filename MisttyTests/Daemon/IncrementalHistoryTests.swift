@@ -75,13 +75,57 @@ final class IncrementalHistoryTests: XCTestCase {
     }
 
     private func view(_ app: ghostty_app_t, _ bytes: Data, progressive: Bool,
+                      write: @escaping @MainActor (Data) -> Void = { _ in XCTFail() },
                       geometry: @escaping @MainActor (GridSize) -> Void = { _ in }) throws -> TerminalSurfaceView {
         let cut = SnapshotCut(
             cursor: PaneCursor(epoch: UUID(), pane: PaneIdentity(id: 1), generation: UUID(), sequence: 1),
             size: GridSize(columns: 80, rows: 24, pixelWidth: 800, pixelHeight: 480),
             configRevision: 1, bytes: bytes)
         return try XCTUnwrap(TerminalSurfaceView(remoteApp: app, frame: NSRect(x: 0, y: 0, width: 800, height: 480),
-            scale: 1, snapshot: cut, progressive: progressive, write: { _ in XCTFail() }, geometry: geometry))
+            scale: 1, snapshot: cut, progressive: progressive, write: write, geometry: geometry))
+    }
+
+    func testCopyModeScrollOnDaemonSurface() async throws {
+        try withApp { app in
+            let input = Data("\u{1B}[?1049h\u{1B}[?1000h\u{1B}[?1006h".utf8)
+            let bytes = try DaemonFixture.probeBytes(JSONSerialization.data(withJSONObject: [
+                "snapshot": true, "chunks": [input.base64EncodedString()]
+            ]))
+            var output = Data()
+            let surface = try view(app, bytes, progressive: false, write: { output.append($0) })
+            defer { surface.tearDownSurface() }
+            let model = WorkspaceModel()
+            try model.generated(.createWindow())
+            try model.generated(.createSession(window: 1, name: "test", directory: URL(filePath: "/private/tmp")))
+            var metadata = try XCTUnwrap(model.state.activePane)
+            let pane = MisttyPane(remote: metadata.identity)
+            let controller = CopyModeController()
+            let config = CopyModeController.Config(scrolloff: 0, hintAlphabet: "asdf", hintUppercaseAction: .open)
+            surface.pane = pane
+            pane.project(metadata)
+            XCTAssertFalse(surface.canReportAgentScroll)
+            for agent in ["claude", "codex"] {
+                metadata.attention.apply(.agent(agent, .idle), viewed: true, sequence: 1)
+                metadata.foregroundScrollAgent = nil
+                pane.project(metadata)
+                XCTAssertTrue(surface.canReportAgentScroll)
+                output.removeAll()
+                var state = controller.makeInitialState(reader: surface)
+                let result = controller.handleKey(key: "u", keyStr: "u", keyCode: 0, modifiers: .control,
+                                                  state: &state, config: config, reader: surface)
+                XCTAssertEqual(result, .awaitRedraw)
+                XCTAssertTrue(output.starts(with: "\u{1B}[<64;".utf8))
+            }
+            metadata.foregroundScrollAgent = false
+            pane.project(metadata)
+            XCTAssertFalse(surface.canReportAgentScroll)
+            metadata.foregroundScrollAgent = true
+            metadata.attention.apply(.exit, viewed: true, sequence: 2)
+            pane.project(metadata)
+            XCTAssertTrue(surface.canReportAgentScroll)
+            XCTAssertTrue(try XCTUnwrap(surface.remote).feed(Data("\u{1B}[?1000l".utf8)))
+            XCTAssertFalse(surface.canReportAgentScroll)
+        }
     }
 
     private struct State {
@@ -213,8 +257,8 @@ final class IncrementalHistoryTests: XCTestCase {
         try withApp { app in
             let bytes = try snapshot()
             var proposals = [GridSize](), reference = [GridSize]()
-            let restoring = try view(app, bytes, progressive: true) { proposals.append($0) }
-            let complete = try view(app, bytes, progressive: false) { reference.append($0) }
+            let restoring = try view(app, bytes, progressive: true, geometry: { proposals.append($0) })
+            let complete = try view(app, bytes, progressive: false, geometry: { reference.append($0) })
             defer { complete.tearDownSurface(); restoring.tearDownSurface() }
             ghostty_surface_set_size(try XCTUnwrap(complete.surface), 1000, 600)
             let native = try XCTUnwrap(restoring.remote)

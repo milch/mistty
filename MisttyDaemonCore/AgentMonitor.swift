@@ -79,15 +79,21 @@ final class AgentMonitor {
         _ = try? model.update(pane, .attention(attention, session), banner: banner)
     }
 
+    func foregroundAgent(_ worker: PaneWorker) -> String? {
+        guard let current = registrations[worker.identity], current.launch.isAlive else { return nil }
+        let group = worker.foregroundGroup()
+        guard group > 0, getpgid(current.launch.pid) == group else { return nil }
+        return current.name
+    }
+
     func restorableSession(_ pane: WorkspacePane, worker: PaneWorker?) -> AgentSessionSnapshot? {
         guard let session = pane.agentSession, let worker, worker.identity == pane.identity else { return nil }
         guard let current = registrations[pane.identity] else {
             return pending.contains(pane.identity) ? session : nil
         }
-        guard !current.manual, current.launch.isAlive,
+        guard !current.manual, foregroundAgent(worker) != nil,
               pending.contains(pane.identity) || session.sessionID == current.launch.sessionID else { return nil }
-        let group = worker.foregroundGroup()
-        return group > 0 && getpgid(current.launch.pid) == group ? session : nil
+        return session
     }
 
     func review(_ pane: PaneIdentity, through sequence: UInt64) {

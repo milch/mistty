@@ -63,6 +63,10 @@ package enum ForegroundProcessResolver {
     "bash", "dash", "fish", "ksh", "login", "nu", "sh", "tcsh", "zsh",
   ]
 
+  package static func supportsAgentScroll(_ name: String?) -> Bool {
+    name == "claude" || name == "codex"
+  }
+
   /// Network-shell wrappers. When one of these owns the foreground pgroup
   /// the user is in a remote session; any OSC-title-based detection of a
   /// remote program (e.g. nvim) tells us nothing about what's running

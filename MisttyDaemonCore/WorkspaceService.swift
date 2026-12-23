@@ -159,8 +159,10 @@ package actor WorkspaceService {
                 let remote = saved.captured.map {
                     ForegroundProcessResolver.remoteShellExecutables.contains($0.executable)
                 } ?? false
-                if remote != (pane.remoteShell ?? false) {
-                    _ = try? model.update(pane.identity, .remoteShell(remote))
+                let agent = worker(pane.identity).flatMap { agents.foregroundAgent($0) }
+                let scrollAgent = ForegroundProcessResolver.supportsAgentScroll(agent ?? saved.captured?.executable)
+                if remote != (pane.remoteShell ?? false) || scrollAgent != pane.foregroundScrollAgent {
+                    _ = try? model.update(pane.identity, .foreground(remoteShell: remote, scrollAgent: scrollAgent))
                 }
                 return saved
             }

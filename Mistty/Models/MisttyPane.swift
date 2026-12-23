@@ -99,6 +99,8 @@ final class MisttyPane: Identifiable {
     return value
   }
 
+  private(set) var hasForegroundScrollAgent = false
+
   private var daemonRemoteShell = false
 
   @ObservationIgnored
@@ -121,6 +123,8 @@ final class MisttyPane: Identifiable {
     currentWorkingDirectory = pane.currentWorkingDirectory
     processTitle = pane.processTitle
     daemonRemoteShell = pane.remoteShell ?? false
+    hasForegroundScrollAgent = pane.foregroundScrollAgent
+      ?? ForegroundProcessResolver.supportsAgentScroll(pane.attention.agent)
     attention = pane.attention
   }
 
