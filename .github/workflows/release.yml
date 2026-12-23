@@ -130,6 +130,7 @@ jobs:
       - name: Sign and notarize Mistty
         timeout-minutes: 50
         env:
+          APPLE_TEAM_ID: ${{ vars.APPLE_TEAM_ID }}
           DEVELOPER_ID_P12_BASE64: ${{ secrets.DEVELOPER_ID_P12_BASE64 }}
           DEVELOPER_ID_P12_PASSWORD: ${{ secrets.DEVELOPER_ID_P12_PASSWORD }}
           ASC_KEY_P8_BASE64: ${{ secrets.ASC_KEY_P8_BASE64 }}

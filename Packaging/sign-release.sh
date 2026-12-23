@@ -2,6 +2,7 @@
 set -euo pipefail
 umask 077
 
+: "${APPLE_TEAM_ID:?Missing expected Apple Developer team ID}"
 : "${DEVELOPER_ID_P12_BASE64:?Missing Developer ID Application certificate}"
 : "${DEVELOPER_ID_P12_PASSWORD:?Missing certificate password}"
 : "${ASC_KEY_P8_BASE64:?Missing App Store Connect team key}"
@@ -30,9 +31,10 @@ security set-key-partition-list -S apple-tool:,apple:,codesign: -s -k "$password
 unset password DEVELOPER_ID_P12_PASSWORD
 rm "$work/signing.p12"
 
-identity=$(security find-identity -v -p codesigning "$keychain" | awk '/"Developer ID Application: / {print $2}')
+identity=$(security find-identity -v -p codesigning "$keychain" |
+    awk -v team="$APPLE_TEAM_ID" '/"Developer ID Application: / && index($0, "(" team ")\"") {print $2}')
 if [[ ! "$identity" =~ ^[A-Fa-f0-9]{40}$ ]]; then
-    echo "::error::Expected exactly one valid Developer ID Application identity in the signing keychain"
+    echo "::error::Expected exactly one valid Developer ID Application identity for the configured Apple team"
     exit 1
 fi
 
