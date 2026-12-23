@@ -139,6 +139,17 @@ build:
 build-release: build-daemon-libs
     swift build -c release
 
+_bundle-agent app:
+    #!/usr/bin/env bash
+    set -euo pipefail
+    contents="{{app}}/Contents"
+    name="$(plutil -extract CFBundleIdentifier raw "$contents/Info.plist").misttyd"
+    mkdir -p "$contents/Library/LaunchAgents"
+    sed "s/@NAME@/$name/g" Packaging/LaunchAgent.plist.in > "$contents/Library/LaunchAgents/$name.plist"
+    xcrun clang -Os -mmacosx-version-min=14.0 Packaging/mistty-agent.c -o "$contents/MacOS/mistty-agent"
+    codesign -s - -f -i "$name.agent" "$contents/MacOS/mistty-agent"
+    codesign -s - -f -i "$name" "$contents/MacOS/misttyd"
+
 # Package as .app bundle (debug)
 bundle: build
     #!/usr/bin/env bash
@@ -150,7 +161,6 @@ bundle: build
     swift build -c debug --product MisttyCLI
     swift build -c debug --product misttyd
     cp .build/debug/misttyd "$APP/Contents/MacOS/misttyd"
-    codesign -s - -f "$APP/Contents/MacOS/misttyd"
     cp .build/debug/MisttyCLI "$APP/Contents/MacOS/mistty-cli"
     cp Mistty/Resources/Fonts/SymbolsNerdFontMono-Regular.ttf "$APP/Contents/Resources/"
     cp Mistty/Resources/Info.plist "$APP/Contents/"
@@ -168,6 +178,7 @@ bundle: build
     else
       cp Mistty/Resources/AppIcon.icns "$APP/Contents/Resources/"
     fi
+    just _bundle-agent "$APP"
     just _copy-ghostty-resources "$APP"
     just _copy-integrations "$APP"
     # Sign the dev build with `com.apple.security.get-task-allow` so Xcode's
@@ -196,11 +207,11 @@ bundle-release: build-release
     swift build -c release --product MisttyCLI
     swift build -c release --product misttyd
     cp .build/release/misttyd "$APP/Contents/MacOS/misttyd"
-    codesign -s - -f "$APP/Contents/MacOS/misttyd"
     cp .build/release/MisttyCLI "$APP/Contents/MacOS/mistty-cli"
     cp Mistty/Resources/Fonts/SymbolsNerdFontMono-Regular.ttf "$APP/Contents/Resources/"
     cp Mistty/Resources/Info.plist "$APP/Contents/"
     cp Mistty/Resources/AppIcon.icns "$APP/Contents/Resources/"
+    just _bundle-agent "$APP"
     just _copy-ghostty-resources "$APP"
     just _copy-integrations "$APP"
     codesign -s - -f "$APP"

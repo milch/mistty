@@ -3,11 +3,12 @@ import Foundation
 import os
 
 package enum Startup: String, Error, LocalizedError {
-    case savedStopUnavailable
+    case savedStopUnavailable, approval
     case ready, requestImport, racing, recovery, refused, unavailable, timedOut, invalid, direct, wrongVariant
 
     package var errorDescription: String? {
         switch self {
+        case .approval: "Allow Mistty to run in the background in System Settings > General > Login Items, then try again."
         case .savedStopUnavailable:
             "This daemon cannot save the workspace on stop. Use Cmd+Q to keep jobs running, or daemon stop --yes --discard to end them and discard the workspace."
         case .recovery: "A saved workspace is available. Use daemon start --restore or --fresh."
@@ -26,8 +27,8 @@ package enum Startup: String, Error, LocalizedError {
 
     package static let fd: Int32 = 3
 
-    package func send() {
-        UnixSocket.sendFrame(fd: Self.fd, payload: Data(rawValue.utf8))
+    package func send(fd: Int32) {
+        UnixSocket.sendFrame(fd: fd, payload: Data(rawValue.utf8))
     }
 
     package static func configure(_ fd: Int32) throws {
@@ -39,8 +40,8 @@ package enum Startup: String, Error, LocalizedError {
         else { throw Startup.unavailable }
     }
 
-    package static func receiveImport() throws -> WorkspaceSnapshot? {
-        requestImport.send()
+    package static func receiveImport(fd: Int32) throws -> WorkspaceSnapshot? {
+        requestImport.send(fd: fd)
         guard let data = UnixSocket.receiveFrame(fd: fd, maxSize: Int(MisttyIPC.maxMessageSize), deadline: .now() + 10)
         else { throw Startup.invalid }
         return try JSONDecoder().decode(WorkspaceSnapshot?.self, from: data)
@@ -183,6 +184,13 @@ package struct DaemonLauncher: Sendable {
     }
 
     private func launch(_ intent: StartIntent, channel: Int32) throws {
+        let allowed: Set<String> = ["LANG", "LC_ALL", "LC_CTYPE", "LC_COLLATE", "LC_MESSAGES", "LC_MONETARY",
+                                    "LC_NUMERIC", "LC_TIME", "SSH_AUTH_SOCK"]
+        let session = ProcessInfo.processInfo.environment.filter { allowed.contains($0.key) }
+        guard let fixtureRoot else {
+            return try DaemonAgent.launch(intent, channel: channel, environment: session)
+        }
+        #if DEBUG || MISTTY_PROFILE
         func check(_ code: Int32) throws {
             guard code == 0 else { throw POSIXError(.init(rawValue: code) ?? .EIO) }
         }
@@ -198,15 +206,8 @@ package struct DaemonLauncher: Sendable {
             try check(posix_spawn_file_actions_addopen(&actions, fd, "/dev/null", O_RDWR, 0))
         }
         try check(posix_spawn_file_actions_addchdir_np(&actions, "/"))
-        let allowed: Set<String> = ["LANG", "LC_ALL", "LC_CTYPE", "LC_COLLATE", "LC_MESSAGES", "LC_MONETARY",
-                                    "LC_NUMERIC", "LC_TIME", "SSH_AUTH_SOCK"]
-        var env = ProcessInfo.processInfo.environment.filter { allowed.contains($0.key) }
-        #if DEBUG || MISTTY_PROFILE
-        if let fixtureRoot {
-            env = ["MISTTY_FIXTURE_ROOT": fixtureRoot, "HOME": fixtureRoot, "TMPDIR": fixtureRoot,
+        let env = ["MISTTY_FIXTURE_ROOT": fixtureRoot, "HOME": fixtureRoot, "TMPDIR": fixtureRoot,
                    "XDG_STATE_HOME": fixtureRoot, "CFFIXED_USER_HOME": fixtureRoot]
-        }
-        #endif
         let args = [helper.path, "--start", intent.rawValue].map { strdup($0) } + [nil]
         let vars = env.map { strdup("\($0.key)=\($0.value)") } + [nil]
         defer { (args + vars).forEach { free($0) } }
@@ -217,5 +218,8 @@ package struct DaemonLauncher: Sendable {
         Thread.detachNewThread {
             while waitpid(pid, nil, 0) < 0 && errno == EINTR {}
         }
+        #else
+        throw Startup.wrongVariant
+        #endif
     }
 }

@@ -26,7 +26,12 @@ fi
 checkBundle() {
   local app=$1 product binary
   codesign --verify --deep --strict "$app"
-  for product in Mistty mistty-cli misttyd; do
+  local name
+  name="$(plutil -extract CFBundleIdentifier raw "$app/Contents/Info.plist").misttyd"
+  local plist="$app/Contents/Library/LaunchAgents/$name.plist"
+  test "$(plutil -extract Label raw "$plist")" = "$name"
+  test "$(plutil -extract BundleProgram raw "$plist")" = Contents/MacOS/mistty-agent
+  for product in Mistty mistty-cli misttyd mistty-agent; do
     binary="$app/Contents/MacOS/$product"
     codesign --verify --strict "$binary"
     if [[ $app == build/Mistty.app ]]; then

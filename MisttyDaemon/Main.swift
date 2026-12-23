@@ -31,9 +31,35 @@ enum MisttyDaemon {
             return
         }
         #endif
-        guard CommandLine.arguments.count == 3, CommandLine.arguments[1] == "--start",
-              let intent = StartIntent(rawValue: CommandLine.arguments[2]) else { exit(EX_USAGE) }
-        guard (try? Startup.configure(Startup.fd)) != nil else { exit(EX_USAGE) }
+        if CommandLine.arguments.dropFirst() == ["--agent"],
+           let bundle = DaemonMode.bundle, let name = try? DaemonAgent.name(in: bundle),
+           let clients = try? DaemonAgent.requirement(in: bundle, executables: ["Mistty", "mistty-cli"]) {
+            let listener = NSXPCListener(machServiceName: name)
+            let (requests, sender) = AsyncStream<(StartIntent, FileHandle, [String: String])>.makeStream()
+            let delegate = DaemonAgentListener { intent, channel, environment in
+                sender.yield((intent, channel, environment))
+                sender.finish()
+            }
+            listener.setConnectionCodeSigningRequirement(clients)
+            listener.delegate = delegate
+            listener.resume()
+            defer { withExtendedLifetime((listener, delegate)) {} }
+            for await (intent, channel, environment) in requests {
+                await start(intent, channel: channel, environment: environment)
+            }
+        }
+        #if DEBUG || MISTTY_PROFILE
+        guard DaemonMode.fixtureRoot != nil, CommandLine.arguments.count == 3, CommandLine.arguments[1] == "--start",
+              let intent = StartIntent(rawValue: CommandLine.arguments[2]),
+              (try? Startup.configure(Startup.fd)) != nil else { exit(EX_USAGE) }
+        await start(intent, channel: FileHandle(fileDescriptor: Startup.fd, closeOnDealloc: true), environment: [:])
+        #else
+        exit(EX_USAGE)
+        #endif
+    }
+
+    static func start(_ intent: StartIntent, channel: FileHandle, environment: [String: String]) async -> Never {
+        let fd = channel.fileDescriptor
         do {
             let paths = DaemonPaths.server
             let launcher: JobLauncher
@@ -45,16 +71,16 @@ enum MisttyDaemon {
                 bundle = DaemonMode.bundle ?? home.appendingPathComponent("Mistty.app")
             } else {
                 guard let app = DaemonMode.bundle else { throw Startup.wrongVariant }
-                launcher = try JobLauncher(paths: paths)
+                launcher = try JobLauncher(paths: paths, session: environment)
                 bundle = app
             }
             try await run(paths: paths, launcher: launcher, bundleURL: bundle, intent: intent,
-                          importAppKit: Startup.receiveImport) {
-                Startup.ready.send()
-                close(Startup.fd)
+                          importAppKit: { try Startup.receiveImport(fd: fd) }) {
+                Startup.ready.send(fd: fd)
+                try? channel.close()
             }
-        } catch let error as Startup { error.send() }
-        catch { Startup.unavailable.send() }
+        } catch let error as Startup { error.send(fd: fd) }
+        catch { Startup.unavailable.send(fd: fd) }
         exit(EX_UNAVAILABLE)
     }
 

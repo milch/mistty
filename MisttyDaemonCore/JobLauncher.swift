@@ -9,7 +9,7 @@ package struct JobLauncher: Sendable {
     private let login: [String]
     private let baseline: [String: String]
 
-    package init(paths: DaemonPaths) throws {
+    package init(paths: DaemonPaths, session: [String: String]) throws {
         var record = passwd()
         var result: UnsafeMutablePointer<passwd>?
         var buffer = [CChar](repeating: 0, count: max(16384, sysconf(_SC_GETPW_R_SIZE_MAX)))
@@ -24,7 +24,7 @@ package struct JobLauncher: Sendable {
         guard length > 1, length <= temp.count else { throw POSIXError(.ENOENT) }
         self.init(paths: paths, home: home, name: name, shell: shell,
                   temp: String(decoding: temp.prefix(length - 1).map(UInt8.init(bitPattern:)), as: UTF8.self),
-                  session: ProcessInfo.processInfo.environment, useLogin: true)
+                  session: session, useLogin: true)
     }
 
     package init(paths: DaemonPaths, home: URL, name: String, shell: String,

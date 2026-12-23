@@ -49,6 +49,42 @@ final class DaemonLaunchTests: XCTestCase {
         return String(decoding: output, as: UTF8.self)
     }
 
+    func testAgentNameUsesPackagedBundleIdentifier() throws {
+        let app = URL(filePath: try fixture()).appendingPathComponent("Mistty-dev.app")
+        let contents = app.appendingPathComponent("Contents")
+        try FileManager.default.createDirectory(at: contents, withIntermediateDirectories: true)
+        for id in ["com.mistty.app", "com.mistty.app.dev"] {
+            let plist = try PropertyListEncoder().encode(["CFBundleIdentifier": id])
+            try plist.write(to: contents.appendingPathComponent("Info.plist"))
+            XCTAssertEqual(try DaemonAgent.name(in: app), id + ".misttyd")
+        }
+    }
+
+    func testAgentTransfersStartupChannelAndRejectsConcurrentStart() throws {
+        let listener = NSXPCListener.anonymous()
+        let delegate = DaemonAgentListener { intent, channel, environment in
+            XCTAssertEqual(intent, .restore)
+            XCTAssertEqual(environment, ["LANG": "en_US.UTF-8"])
+            Startup.ready.send(fd: channel.fileDescriptor)
+        }
+        listener.delegate = delegate
+        listener.resume()
+        defer {
+            listener.invalidate()
+            withExtendedLifetime(delegate) {}
+        }
+        var pair = [Int32](repeating: -1, count: 2)
+        XCTAssertEqual(socketpair(AF_UNIX, SOCK_STREAM, 0, &pair), 0)
+        defer { close(pair[0]); close(pair[1]) }
+        func launch() throws {
+            try DaemonAgent.launch(.restore, channel: pair[1], environment: ["LANG": "en_US.UTF-8"],
+                                   connection: NSXPCConnection(listenerEndpoint: listener.endpoint))
+        }
+        try launch()
+        XCTAssertEqual(UnixSocket.receiveFrame(fd: pair[0], maxSize: 64, deadline: .now() + 2), Data("ready".utf8))
+        XCTAssertThrowsError(try launch()) { XCTAssertEqual($0 as? Startup, .racing) }
+    }
+
     func testDaemonEnabledByDefault() throws {
         let root = try fixture()
         let config = URL(filePath: root).appendingPathComponent(".config/mistty/config.toml")
