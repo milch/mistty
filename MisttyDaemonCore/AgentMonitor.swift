@@ -68,11 +68,11 @@ final class AgentMonitor {
         var session: AgentSessionSnapshot?
         if pending.contains(pane), let saved = current.agentSession {
             session = AgentSessionSnapshot(agent: saved.agent, sessionID: saved.sessionID,
-                completion: attention.status == .done ? (attention.agentUnread ? .unread : .reviewed) : nil)
+                completion: attention.completion)
         } else if let agent = registrations[pane], let id = agent.launch.sessionID {
             let snapshot = AgentSessionSnapshot(
                 agent: agent.name, sessionID: id,
-                completion: attention.status == .done ? (attention.agentUnread ? .unread : .reviewed) : nil)
+                completion: attention.completion)
             if snapshot.resumeCommand != nil { session = snapshot }
         }
         guard attention != current.attention || session != current.agentSession else { return }
@@ -264,7 +264,7 @@ final class AgentMonitor {
                 let unsupported = session != nil && current.name == "claude" && status == .needsInput
                     && !current.launch.supportsClaudePermissionRecovery
                 if let value = model.state.panes.first(where: { $0.identity == pane }),
-                   unsupported || (starting && value.attention.status == .done) {
+                   unsupported || (starting && value.attention.completion != nil) {
                     publish(value.attention, current: value)
                 } else {
                     record(.agent(current.name, status), pane: pane)

@@ -120,8 +120,8 @@ final class AttentionOrderTests: XCTestCase {
     store.record(.osc("Build", "Ready"), paneID: pane.id, viewed: false)
     XCTAssertEqual(store.attentionRows.first?.reason, .notification)
     XCTAssertEqual(tab.unreadReason, .notification)
-    XCTAssertEqual(store.attentionRows.first?.status, .done)
-    XCTAssertNil(tab.sidebarAgentStatus)
+    XCTAssertEqual(store.attentionRows.first?.status, .idle)
+    XCTAssertEqual(tab.sidebarAgentStatus, .idle)
     XCTAssertTrue(tab.hasUnread)
   }
 
@@ -139,13 +139,13 @@ final class AttentionOrderTests: XCTestCase {
     XCTAssertEqual(tab.sidebarAgentStatus, .done)
     XCTAssertEqual(store.attentionCounts, AttentionCounts(completed: 1, idle: 1, pending: 1))
     store.record(.review, paneID: second.id, viewed: true)
-    XCTAssertNil(tab.sidebarAgentStatus)
+    XCTAssertEqual(tab.sidebarAgentStatus, .idle)
     XCTAssertEqual(store.attentionCounts, AttentionCounts(idle: 2))
 
     store.record(.agent("codex", .working), paneID: first.id, viewed: true)
     XCTAssertEqual(tab.sidebarAgentStatus, .working)
     store.record(.agent("codex", .done), paneID: first.id, viewed: true)
-    XCTAssertNil(tab.sidebarAgentStatus)
+    XCTAssertEqual(tab.sidebarAgentStatus, .idle)
     store.record(.agent("codex", .working), paneID: first.id, viewed: false)
     store.record(.agent("codex", .done), paneID: first.id, viewed: false)
     XCTAssertEqual(tab.sidebarAgentStatus, .done)

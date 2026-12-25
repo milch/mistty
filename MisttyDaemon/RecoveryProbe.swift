@@ -176,7 +176,7 @@ extension RegistryProbe {
         }
         checks["claude"] = try String(contentsOf: a, encoding: .utf8) == "--resume \(claude.sessionID)\n"
         checks["codex"] = try String(contentsOf: b, encoding: .utf8) == "resume \(codex.sessionID) --no-daemon\n"
-        checks["completion"] = state.panes[0].attention.agentUnread && state.panes[1].attention.status == .done
+        checks["completion"] = state.panes[0].attention.agentUnread && state.panes[1].attention.status == .idle
             && !state.panes[1].attention.agentUnread
         checks["cwd"] = state.panes[0].directory == root && state.panes[2].currentWorkingDirectory == root
         checks["allowlist"] = !FileManager.default.fileExists(atPath: root.appendingPathComponent("forbidden").path)

@@ -12,11 +12,25 @@ package struct PaneAttention: Codable, Equatable, Sendable {
 
   package private(set) var sequence: UInt64 = 0
   package private(set) var agent: String?
-  package private(set) var status: AgentStatus?
+  private var reportedStatus: AgentStatus?
   package private(set) var notificationTitle: String?
   package private(set) var notificationBody: String?
   package private(set) var agentUnread = false
   package private(set) var order: UInt64?
+
+  private enum CodingKeys: String, CodingKey {
+    case sequence, agent, notificationTitle, notificationBody, agentUnread, order
+    case reportedStatus = "status"
+  }
+
+  package var completion: AgentSessionSnapshot.Completion? {
+    guard reportedStatus == .done else { return nil }
+    return agentUnread ? .unread : .reviewed
+  }
+
+  package var status: AgentStatus? {
+    completion == .reviewed ? .idle : reportedStatus
+  }
 
   package var oscUnread: Bool { notificationTitle != nil }
   package var unread: Bool { agentUnread || oscUnread }
@@ -29,9 +43,9 @@ package struct PaneAttention: Codable, Equatable, Sendable {
   package mutating func apply(_ event: AttentionEvent, viewed: Bool, sequence: UInt64) {
     switch event {
     case let .agent(agent, status):
-      guard self.agent != agent || self.status != status else { return }
+      guard self.agent != agent || reportedStatus != status else { return }
       self.agent = agent
-      self.status = status
+      reportedStatus = status
       agentUnread = !viewed && (status == .needsInput || status == .done)
     case let .osc(title, body):
       notificationTitle = viewed ? nil : clampNotificationText(title)
@@ -42,7 +56,7 @@ package struct PaneAttention: Codable, Equatable, Sendable {
       notificationBody = nil
     case .exit:
       agent = nil
-      status = nil
+      reportedStatus = nil
       agentUnread = false
     }
 

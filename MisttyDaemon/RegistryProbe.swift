@@ -445,7 +445,7 @@ extension RegistryProbe {
             "first": summary(pane.attention), "second": summary(initial.state.panes[1].attention),
             "oldLaunchAccepted": accepted, "bannersOnAttach": initial.liveBanner == nil ? 0 : 1,
             "liveBanner": live.liveBanner == first, "viewed": viewed.status == .needsInput && !viewed.unread,
-            "reviewed": stillUnread && !reviewed.unread && reviewed.status == .done, "effects": effects,
+            "reviewed": stillUnread && !reviewed.unread && reviewed.status == .idle, "effects": effects,
         ])
     }
 }

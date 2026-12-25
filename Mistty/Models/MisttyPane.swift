@@ -216,7 +216,7 @@ final class MisttyPane: Identifiable {
     else { return nil }
     let session = AgentSessionSnapshot(
       agent: agent, sessionID: id,
-      completion: attention.status == .done ? (attention.agentUnread ? .unread : .reviewed) : nil)
+      completion: attention.completion)
     return session.resumeCommand == nil ? nil : session
   }
 

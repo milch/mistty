@@ -89,9 +89,9 @@ Follow the [manual daemon test plan](Tests/Daemon/manual.md) for physical input,
 
 The sidebar and `Cmd+J` show Attention across Mistty windows. Each window's Sessions section stays local. Click a sidebar row or a notification banner, or select an Attention result in the picker, to focus the originating split. Press `Cmd+Shift+J` to open a searchable list of pending Attention items. If only one item is pending, Mistty focuses it directly. In `Cmd+J`, start a search with `is:waiting` to show agents waiting for input. Add more terms to narrow the results, for example `is:waiting codex`.
 
-A pane can show an agent's status alongside an unread terminal notification. Focusing the pane acknowledges its notifications and completions. The green checkmark disappears from Sessions once you've viewed every completed split in the tab. The toolbar counts reviewed agents as idle. A waiting item stays in Attention until the agent leaves the waiting state.
+A pane can show an agent's status alongside an unread terminal notification. Focusing the pane acknowledges its notifications and completions. The green checkmark disappears from Sessions once you've viewed every completed split in the tab. Reviewed agents show Idle until they report a new status. A waiting item stays in Attention until the agent leaves the waiting state.
 
-When Mistty resumes a conversation, it keeps Done and whether you reviewed it. Unread completions return to Attention. Working and Waiting appear again only when the agent reports them. Terminal notifications clear on cold restoration and survive reattaching to a live daemon.
+When Mistty resumes a conversation, reviewed completions stay Idle and unread completions return to Attention as Done. Working and Waiting appear again only when the agent reports them. Terminal notifications clear on cold restoration and survive reattaching to a live daemon.
 
 The bottom toolbar shows nonzero agent counts across all windows and a bell count for notification rows. It hides shortcut hints first and then count labels as the window narrows. Switch opens the session picker. Review follows the same behavior as `Cmd+Shift+J` and is disabled when Attention is empty.
 

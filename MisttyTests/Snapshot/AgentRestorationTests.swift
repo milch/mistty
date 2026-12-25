@@ -122,7 +122,7 @@ final class AgentRestorationTests: XCTestCase {
     let next = WindowsStore()
     next.restore(from: restored.takeSnapshot(), config: RestoreConfig())
     next.registerRestoredWindow(try XCTUnwrap(next.pendingRestoreStates.first))
-    XCTAssertNil(next.windows[0].sessions[0].tabs[0].sidebarAgentStatus)
+    XCTAssertEqual(next.windows[0].sessions[0].tabs[0].sidebarAgentStatus, .idle)
     XCTAssertEqual(next.attentionCounts, AttentionCounts(idle: 1))
     XCTAssertTrue(next.attentionRows.isEmpty)
   }

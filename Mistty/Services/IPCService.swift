@@ -514,7 +514,7 @@ final class MisttyIPCService: Sendable {
         sessionID, to: pane, starting: startsSession && current.agent == "claude" && status == .idle)
       if let pending, pending.sessionID != sessionID {
         store.record(.exit, paneID: pane.id, viewed: false)
-      } else if startsSession && status == .idle && pane.attention.status == .done {
+      } else if startsSession && status == .idle && pane.attention.completion != nil {
         return nil
       }
       if sessionID != nil, current.agent == "claude", status == .needsInput,

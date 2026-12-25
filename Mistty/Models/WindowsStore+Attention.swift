@@ -20,19 +20,17 @@ struct AttentionRow: Equatable, Identifiable {
 }
 
 private extension PaneAttention {
-  var completionReviewed: Bool { status == .done && !agentUnread }
-
   var reason: AttentionRow.Reason? {
     guard needsAttention else { return nil }
     if status == .needsInput { return .waiting }
-    if agentUnread && status == .done { return .completed }
+    if status == .done { return .completed }
     return .notification
   }
 }
 
 extension MisttyTab {
   var sidebarAgentStatus: AgentStatus? {
-    let statuses = Set(panes.compactMap { $0.attention.completionReviewed ? nil : $0.attention.status })
+    let statuses = Set(panes.compactMap(\.attention.status))
     return [AgentStatus.needsInput, .working, .done, .idle].first { statuses.contains($0) }
   }
 
@@ -121,7 +119,7 @@ extension WindowsStore {
         counts.pending += 1
         if reason == .notification { counts.notifications += 1 }
       }
-      switch attention.completionReviewed ? .idle : attention.status {
+      switch attention.status {
       case .needsInput: counts.waiting += 1
       case .working: counts.running += 1
       case .done: counts.completed += 1

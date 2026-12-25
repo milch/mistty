@@ -264,13 +264,13 @@ final class AgentHookTests: XCTestCase {
         XCTAssertFalse(pane.attention.oscUnread)
         _ = pane.surfaceView
         let launch = try XCTUnwrap(pane.registerAgent(pid: getpid(), agent: agent, store: restored))
-        XCTAssertEqual(pane.attention.status, .done)
+        XCTAssertEqual(pane.attention.status, unread ? .done : .idle)
         XCTAssertEqual(pane.attention.agentUnread, unread)
         for _ in 0..<2 {
           let start = await request("reportAgent", launch: launch, service: service,
             extra: ["hook": "SessionStart", "sessionID": id, "status": "idle"])
           XCTAssertNil(start)
-          XCTAssertEqual(pane.attention.status, .done)
+          XCTAssertEqual(pane.attention.status, unread ? .done : .idle)
           XCTAssertEqual(pane.attention.agentUnread, unread)
         }
         let working = await request("reportAgent", launch: launch, service: service,

@@ -16,10 +16,26 @@ final class PaneAttentionTests: XCTestCase {
     a.apply(.agent("codex", .done), viewed: false, sequence: 5)
     a.apply(.review, viewed: true, sequence: 6)
     a.apply(.agent("codex", .done), viewed: false, sequence: 7)
-    XCTAssertEqual(a.status, .done)
+    XCTAssertEqual(a.status, .idle)
     XCTAssertFalse(a.needsAttention)
     a.apply(.exit, viewed: false, sequence: 8)
     XCTAssertNil(a.status)
+  }
+
+  func testReviewOnlyIdlesCompletedWork() {
+    var attention = PaneAttention()
+    attention.apply(.agent("codex", .done), viewed: false, sequence: 1)
+    XCTAssertEqual(attention.status, .done)
+    attention.apply(.review, viewed: true, sequence: 2)
+    XCTAssertEqual(attention.status, .idle)
+    XCTAssertEqual(attention.completion, .reviewed)
+    attention.apply(.agent("codex", .working), viewed: false, sequence: 3)
+    attention.apply(.review, viewed: true, sequence: 4)
+    XCTAssertEqual(attention.status, .working)
+    XCTAssertNil(attention.completion)
+    attention.apply(.agent("codex", .done), viewed: false, sequence: 5)
+    XCTAssertEqual(attention.status, .done)
+    XCTAssertTrue(attention.unread)
   }
 
   func testReviewKeepsWaitingActiveAndRepeatDoesNotRestoreUnread() {
