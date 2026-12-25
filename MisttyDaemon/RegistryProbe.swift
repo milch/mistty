@@ -315,9 +315,20 @@ struct RegistryProbe {
         try await until { await service.state.activeSession?.popups.isEmpty == true }
         checks["dismiss"] = await service.worker(visible.pane.identity) == nil
 
+        let host = ProcessInfo.processInfo.hostName.uppercased()
+        let fishDirectory = root.appendingPathComponent("fish project", isDirectory: true)
+        try FileManager.default.createDirectory(at: fishDirectory, withIntermediateDirectories: false)
+        let fish = "file://\(host)\(fishDirectory.path(percentEncoded: true))"
+        try worker.apply(.output(Data("\u{1b}]7;\(fish)\u{7}\u{1b}]2;fish-ready\u{7}".utf8)))
+        try await until { await service.state.activePane?.processTitle == "fish-ready" }
+        let split = try await send(.split(original, .horizontal))
+        guard let child = split.activePane, child.identity != original else { throw WorkspaceError.notFound }
+        checks["splitCwd"] = child.directory.path == fishDirectory.path
+        try await send(.closePane(child.identity))
+
         let project = root.appendingPathComponent("new project #1?%20", isDirectory: true)
         try FileManager.default.createDirectory(at: project, withIntermediateDirectories: false)
-        let cwd = "kitty-shell-cwd://\(ProcessInfo.processInfo.hostName)\(project.path)"
+        let cwd = "kitty-shell-cwd://\(host)\(project.path)"
         let reports = "\u{1b}]7;\(cwd)\u{7}\u{1b}]7;kitty-shell-cwd://remote.invalid/tmp\u{7}\u{1b}]2;ready\u{7}"
         try worker.apply(.output(Data(reports.utf8)))
         try await until { await service.state.activePane?.processTitle == "ready" }

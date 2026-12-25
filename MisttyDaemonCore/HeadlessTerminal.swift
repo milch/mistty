@@ -10,6 +10,11 @@ enum TerminalEffect: Sendable {
     case progress(TerminalProgress?)
     case geometry(GridSize)
 
+    private static func isLocalHost(_ host: String) -> Bool {
+        let name = host.lowercased()
+        return name.isEmpty || name == "localhost" || name == ProcessInfo.processInfo.hostName.lowercased()
+    }
+
     static func workingDirectory(_ value: String) -> TerminalEffect? {
         if value.isEmpty { return .pwd(nil) }
         let prefix = "kitty-shell-cwd://"
@@ -18,13 +23,13 @@ enum TerminalEffect: Sendable {
             path = value
         } else if value.hasPrefix(prefix) {
             let location = value.dropFirst(prefix.count)
-            guard let slash = location.firstIndex(of: "/"),
-                  ["localhost", ProcessInfo.processInfo.hostName].contains(String(location[..<slash]))
+            guard let slash = location.firstIndex(of: "/"), slash != location.startIndex,
+                  isLocalHost(String(location[..<slash]))
             else { return nil }
             path = String(location[slash...])
         } else {
             guard let url = URL(string: value), url.isFileURL, url.path.hasPrefix("/"),
-                  ["", "localhost", ProcessInfo.processInfo.hostName].contains(url.host ?? "")
+                  isLocalHost(url.host ?? "")
             else { return nil }
             path = url.path
         }
