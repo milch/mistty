@@ -377,6 +377,12 @@ final class TerminalSurfaceView: NSView {
     return remoteStore.trackedNSWindows.first { $0.window === window }?.state?.terminalInputPane === pane
   }
 
+  func focusIfActive() {
+    guard let window, isRemoteSurface ? acceptsFirstResponder : isActive,
+          !AttentionFocus.hasTextResponder(in: window) else { return }
+    window.makeFirstResponder(self)
+  }
+
   var acceptsKeyboardInput: Bool {
     !isRemoteSurface || (acceptsFirstResponder && window?.firstResponder === self)
   }
@@ -509,9 +515,7 @@ final class TerminalSurfaceView: NSView {
     NotificationCenter.default.post(name: AttentionFocus.terminalFocusChanged, object: self)
     guard window != nil else { return }
     setFrameSize(frame.size)
-    if isActive, acceptsFirstResponder, let window, !AttentionFocus.hasTextResponder(in: window) {
-      window.makeFirstResponder(self)
-    }
+    focusIfActive()
     // Register drag types only once the view is attached to a window.
     // Calling this from `init` deadlocks unit tests by waking AppKit's
     // global pasteboard / drag machinery before the test runloop is ready;

@@ -333,10 +333,10 @@ final class MisttyPane: Identifiable {
     if isDaemonBacked && remoteCursor == nil { return }
     DispatchQueue.main.async { [surfaceView] in
       if surfaceView.isRemoteSurface {
-        guard let window = surfaceView.window, surfaceView.remote != nil, surfaceView.isActive,
-              !AttentionFocus.hasTextResponder(in: window) else { return }
+        surfaceView.focusIfActive()
+      } else {
+        surfaceView.window?.makeFirstResponder(surfaceView)
       }
-      surfaceView.window?.makeFirstResponder(surfaceView)
     }
   }
 }

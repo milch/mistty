@@ -258,6 +258,18 @@ def workspace():
             wait_for(lambda: fixture.inspect()["attachment"] not in ("", state["attachment"]),
                      "Fresh snapshot after stream loss")
             require(children(daemon) == jobs, "No command replay on reconnect")
+            fixture.call("pane", "create", "--tab", "1", "--direction", "vertical")
+
+            def focused(pane):
+                current = fixture.inspect()
+                return current["selected"] == pane and current["responder"]
+
+            wait_for(lambda: focused(3), "Nested split receives keyboard focus")
+            fixture.call("pane", "close", "3")
+            wait_for(lambda: focused(2), "Surviving pane receives keyboard focus after close")
+            fixture.action("append")
+            wait_for(lambda: "proof" in fixture.call("pane", "get-text", "--pane", "2"),
+                     "Typed keys reach the surviving pane without a click")
             fixture.action("close")
             wait_for(lambda: fixture.inspect()["windows"] == [], "Window close")
             fixture.action("Reopen Closed Window")
