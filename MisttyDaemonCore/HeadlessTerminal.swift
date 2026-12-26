@@ -12,7 +12,13 @@ enum TerminalEffect: Sendable {
 
     private static func isLocalHost(_ host: String) -> Bool {
         let name = host.lowercased()
-        return name.isEmpty || name == "localhost" || name == ProcessInfo.processInfo.hostName.lowercased()
+        if name.isEmpty || name == "localhost" { return true }
+        var hostname = [CChar](repeating: 0, count: Int(MAXHOSTNAMELEN) + 1)
+        if gethostname(&hostname, hostname.count) == 0 {
+            let shellHost = String(decoding: hostname.prefix { $0 != 0 }.map(UInt8.init(bitPattern:)), as: UTF8.self)
+            if name == shellHost.lowercased() { return true }
+        }
+        return name == ProcessInfo.processInfo.hostName.lowercased()
     }
 
     static func workingDirectory(_ value: String) -> TerminalEffect? {
